@@ -2,7 +2,7 @@ import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'reac
 import { CheckCircle2, Plus, Search, Ticket } from 'lucide-react';
 import { dateTime, methods, money } from '../cash/cash.domain';
 import { DigitalTicketPanel } from './DigitalTicketPanel';
-import { saleAmounts } from './events.domain';
+import { bogotaTimestamp, saleAmounts } from './events.domain';
 import type { Admission, Command, EventRecord, Operation, Order, TicketType } from './events.repository';
 import { actionLabels, Button, Field, FormOptions, Options, Note, Paging, inputClass, gridClass, formText,
   paymentLabels, useEventsData, type RunCommand } from './events.ui';
@@ -23,34 +23,79 @@ export function saleReceipt(result: Operation, payload: Command): SaleReceipt | 
     paid:result.state?.paid ?? Number(payload.amount ?? 0) };
 }
 
-export function PaymentMethodField({ method = 'cash' }: { method?: string }) {
-  return <Field label="Método de pago"><select name="method" className={inputClass} defaultValue={method} required>
-    {!method && <option value="">Selecciona un método</option>}<Options items={methods} />
-  </select></Field>;
+const eventMethods = { ...methods, other: 'Otro electrónico' };
+export const paymentDate = (form: FormData) => bogotaTimestamp(formText(form,'occurred_at')) ?? undefined;
+
+function PaymentMethodField({ method, onChange }: { method: string; onChange: (method: string) => void }) {
+  return <Field label="Método de pago"><select name="method" className={inputClass} value={method} onChange={(event) => onChange(event.target.value)} required>
+    <option value="" disabled>Selecciona un método</option><Options items={eventMethods} />
+  </select>{method === 'cash' && <span className="text-xs text-mist">El efectivo requiere una jornada de Caja abierta con base inicial.</span>}</Field>;
 }
 
-export function PaymentFields({ method = 'cash' }: { method?: string }) {
+function ElectronicPaymentFields() {
   return <>
-    <PaymentMethodField method={method} />
-    <Field label="Referencia opcional"><input name="reference" maxLength={160} className={inputClass} /></Field>
+    <Field label="Referencia electrónica"><input name="reference" maxLength={160} className={inputClass} required /></Field>
+    <Field label="Fecha y hora del comprobante (Bogotá)"><input name="occurred_at" type="datetime-local" className={inputClass} />
+      <span className="text-xs text-mist">Déjala vacía si el movimiento acaba de ocurrir.</span></Field>
   </>;
 }
 
-export function SettlementList({ eventId, orderId, reservationId, revision }: {
-  eventId: string; orderId?: string; reservationId?: string; revision: number;
+export function PaymentFields({ method = 'cash' }: { method?: string }) {
+  const [selected, setSelected] = useState(method);
+  return <>
+    <PaymentMethodField method={selected} onChange={setSelected} />
+    {selected && (selected === 'cash'
+      ? <Field label="Referencia opcional"><input name="reference" maxLength={160} className={inputClass} /></Field>
+      : <ElectronicPaymentFields />)}
+  </>;
+}
+
+export function CashSourceField() {
+  return <>
+    <Field label="ID del aporte en Caja"><input name="source_cash_movement_id" className={inputClass} required
+      pattern="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" />
+      <span className="text-xs text-mist">Encuentra el ID en la exportación del detalle de Caja. Usa el importe exacto del aporte.</span></Field>
+    <Field label="Motivo obligatorio"><textarea name="reason" className={inputClass} maxLength={500} required /></Field>
+  </>;
+}
+
+export function SettlementList({ eventId, orderId, reservationId, revision, run }: {
+  eventId: string; orderId?: string; reservationId?: string; revision: number; run?: RunCommand;
 }) {
-  const payments = useEventsData<{ id: string; direction: string; amount: number; method: keyof typeof methods; reference: string; created_at: string }[]>(
+  const [reconciling, setReconciling] = useState('');
+  const payments = useEventsData<{ id: string; direction: string; amount: number; method: keyof typeof methods;
+    reference: string | null; created_at: string; occurred_at?: string | null; registered_by?: string | null;
+    sales_session_id?: string | null; source_cash_movement_id?: string | null;
+    reconciled_at?: string | null; reconciliation_reference?: string | null }[]>(
     'payments', eventId, { order_id: orderId, reservation_id: reservationId }, revision,
   );
   const label: Record<string, string> = { receipt: 'Pago', refund: 'Reembolso', credit: 'Anticipo aplicado al POS' };
-  return <div className="grid gap-1 text-sm">
+  async function reconcile(submission: FormEvent<HTMLFormElement>, id: string) {
+    submission.preventDefault();
+    const result = await run?.({ action:'settlement_reconcile', event_id:orderId ? eventId : undefined,
+      order_id:orderId, reservation_id:reservationId, settlement_id:id,
+      reference:formText(new FormData(submission.currentTarget),'reference') });
+    if (result?.ok) setReconciling('');
+  }
+  return <div className="grid gap-2 text-sm">
     {payments.error && <Note tone="error">{payments.error}</Note>}
     {payments.loading && <p className="text-mist" role="status">Cargando movimientos…</p>}
     {payments.data?.length === 0 && <p className="text-mist">Aún no hay movimientos.</p>}
-    {payments.data?.map((entry) => <p key={entry.id} className="break-words text-mist">
-      {dateTime(entry.created_at)} · {label[entry.direction]} · {money(entry.amount)}
-      {entry.direction !== 'credit' && ` · ${methods[entry.method]}`}{entry.reference && ` · ${entry.reference}`}
-    </p>)}
+    {payments.data?.map((entry) => <div key={entry.id} className="grid gap-1.5">
+      <p className="break-words text-mist">
+        {dateTime(entry.occurred_at ?? entry.created_at)} · {label[entry.direction]} · {money(entry.amount)}
+        {entry.direction !== 'credit' && ` · ${eventMethods[entry.method]}`}{entry.reference && ` · ${entry.reference}`}
+        {entry.sales_session_id === null && ' · Sin jornada'}{entry.source_cash_movement_id && ' · Aporte de Caja vinculado'}
+        {entry.registered_by && ` · Registró ${entry.registered_by}`}
+        {entry.reconciled_at && ` · Conciliado · ${entry.reconciliation_reference}`}
+      </p>
+      {run && entry.direction !== 'credit' && entry.method !== 'cash' && entry.reconciled_at === null &&
+        (reconciling === entry.id ? <form className="grid gap-2" onSubmit={(submission) => void reconcile(submission,entry.id)}>
+          <Field label="Referencia del extracto o comprobante"><input name="reference" maxLength={160} className={inputClass} required /></Field>
+          <div className="flex flex-wrap gap-2"><Button type="submit">Confirmar conciliación</Button>
+            <Button onClick={() => setReconciling('')}>Cancelar</Button></div>
+        </form> : <Button className="justify-self-start" onClick={() => setReconciling(entry.id)}>Conciliar</Button>)}
+    </div>)}
   </div>;
 }
 
@@ -65,6 +110,7 @@ function SaleForm({ event, revision, can, run, onSaved, onClose }: {
   const [quantity, setQuantity] = useState('1');
   const [discount, setDiscount] = useState('0');
   const [payment, setPayment] = useState('pending');
+  const [method, setMethod] = useState('cash');
   const [partial, setPartial] = useState('');
   const available = types.data?.filter((type) => {
     if (!type.active || (type.courtesy && !can('courtesy'))) return false;
@@ -96,7 +142,7 @@ function SaleForm({ event, revision, can, run, onSaved, onClose }: {
     if (!ready) return;
     const values = new FormData(submission.currentTarget);
     const payload = { action: 'sale', event_id: event.id, type_id: type.id, quantity, discount: authorizedDiscount,
-      unit_price: price, amount, method: collectsPayment ? formText(values,'method') : 'cash',
+      unit_price: price, amount, method: collectsPayment ? method : 'cash', occurred_at: paymentDate(values),
       ...Object.fromEntries(['buyer', 'phone', 'reference', 'channel', 'notes'].map((key) => [key, formText(values,key)])),
     };
     const result = await run(payload);
@@ -123,9 +169,10 @@ function SaleForm({ event, revision, can, run, onSaved, onClose }: {
       <Quantity label="Cantidad" value={quantity} max={Math.max(event.ticket_limit,1)} onChange={setQuantity} />
       {showPayment && <Field label="Estado de pago"><select name="payment" className={inputClass} value={payment} onChange={(event) => setPayment(event.target.value)}>
         <Options items={paymentLabels} /></select></Field>}
-      {collectsPayment && <PaymentMethodField />}
+      {collectsPayment && <PaymentMethodField method={method} onChange={setMethod} />}
       {paymentState === 'partial' && <Field label="Importe recibido (COP)"><input className={inputClass} type="number" inputMode="numeric" value={partial}
         onChange={(event) => setPartial(event.target.value)} min={1} max={Math.max(1,total-1)} required /></Field>}
+      {collectsPayment && method !== 'cash' && <ElectronicPaymentFields />}
     </div>
     {price != null && !showPayment && <p className="text-sm text-mist">Estado de pago · {total === 0 ? 'Sin cobro' : paymentLabels.pending}</p>}
     {exceedsMaximum ? <Note tone="error">El subtotal supera el máximo permitido por compra.</Note>
@@ -141,7 +188,7 @@ function SaleForm({ event, revision, can, run, onSaved, onClose }: {
         {can('discount') && <Field label="Descuento autorizado (COP)"><input className={inputClass} type="number" inputMode="numeric" min={0} max={subtotal}
           value={discount} onChange={(event) => setDiscount(event.target.value || '0')} /></Field>}
         <Field label="Canal"><select name="channel" className={inputClass}><Options items={channels} /></select></Field>
-        {collectsPayment && <Field label="Referencia opcional"><input name="reference" maxLength={160} className={inputClass} /></Field>}
+        {collectsPayment && method === 'cash' && <Field label="Referencia opcional"><input name="reference" maxLength={160} className={inputClass} /></Field>}
         <Field label="Observaciones"><textarea name="notes" maxLength={1000} className={inputClass} /></Field>
       </div>
     </FormOptions>
@@ -158,12 +205,14 @@ function OrderAction({ eventId, order, action, revision, run, finish }: {
     { order_id: order.id, page: admissionPage },revision,action === 'correct');
   const correctable = admissions.data?.find((entry) => entry.id===redemption)?.correctable ?? 0;
   const methodNeeded = ['payment','refund','void'].includes(action);
-  const needsReason = action !== 'payment';
+  const linking = action === 'payment_link';
+  const needsReason = action !== 'payment' && !linking;
   async function submit(submission: FormEvent<HTMLFormElement>) {
     submission.preventDefault();
     const values = new FormData(submission.currentTarget);
     const result = await run({ action, event_id: eventId, order_id: order.id,
       ...Object.fromEntries([...values.keys()].map((key) => [key, formText(values,key)])),
+      occurred_at: paymentDate(values),
     });
     if (result?.ok) finish();
   }
@@ -173,8 +222,9 @@ function OrderAction({ eventId, order, action, revision, run, finish }: {
     {action === 'void' && <Note tone="pending">Anula todas las entradas y registra un reembolso de {money(order.paid-order.refunded)} si quedan pagos por devolver.</Note>}
     {action === 'rotate' && <Note tone="pending">El QR anterior dejará de funcionar. Descarga y comparte la entrada actualizada.</Note>}
     <div className={gridClass}>
-      {action === 'payment' && <Field label="Importe recibido (COP)"><input type="number" name="amount" min={1} max={order.balance} defaultValue={order.balance} className={inputClass} required /></Field>}
-      {methodNeeded && <PaymentFields method={order.payment_method} />}
+      {(action === 'payment' || linking) && <Field label="Importe recibido (COP)"><input type="number" name="amount" min={1} max={order.balance} defaultValue={order.balance} className={inputClass} required /></Field>}
+      {methodNeeded && (action !== 'void' || order.paid > order.refunded) && <PaymentFields method={action === 'payment' ? order.payment_method : ''} />}
+      {linking && <CashSourceField />}
       {action === 'correct' && <Field label="Ingreso original"><select name="redemption_id" className={inputClass} value={redemption}
         onChange={(event) => setRedemption(event.target.value)} required><option value="">Selecciona un ingreso</option>
         {admissions.data?.map((entry) => <option key={entry.id} value={entry.id} disabled={entry.correctable === 0}>
@@ -209,13 +259,13 @@ function financialState(order: Order): { label: string; tone: Tone } {
 const canOpenTicket = (event: EventRecord, order: Order, can: (permission: string) => boolean) =>
   can('tickets') && order.status === 'active' && order.qr_active && event.status !== 'cancelled';
 
-function OrderDetails({ event, orderId, can, revision, onClose, onTicket }: {
+function OrderDetails({ event, orderId, can, revision, onClose, onTicket, run }: {
   event: EventRecord; orderId: string; can: (permission: string) => boolean; revision: number; onClose: () => void;
-  onTicket: (order: Order) => void;
+  onTicket: (order: Order) => void; run: RunCommand;
 }) {
   const { data, loading, error } = useEventsData<Order[]>('orders',event.id,{ order_id:orderId },revision);
   const order = data?.find((item) => item.id === orderId);
-  return <EventDialog title={order ? `Compra #${order.number}` : 'Detalle de compra'} onClose={onClose}
+  return <EventDialog title={order ? `Compra #${order.number}` : 'Detalle de compra'} onClose={onClose} editable={can('payments')}
     footer={order && canOpenTicket(event,order,can) && <Button variant="primary" onClick={() => onTicket(order)}>
       <Ticket size={16} aria-hidden="true" />Ver y compartir entrada
     </Button>}>
@@ -237,7 +287,7 @@ function OrderDetails({ event, orderId, can, revision, onClose, onTicket }: {
       <p className="break-words text-sm text-mist">{channels[order.channel]}{order.phone && ` · ${order.phone}`}
         {order.payment_status !== 'paid' && ` · Vence ${dateTime(order.expires_at)}`}</p>
       {order.notes && <p className="whitespace-pre-wrap break-words text-sm text-mist">{order.notes}</p>}
-      {(can('payments') || can('refund')) && <SettlementList eventId={event.id} orderId={order.id} revision={revision} />}
+      {(can('payments') || can('refund') || can('reports')) && <SettlementList eventId={event.id} orderId={order.id} revision={revision} run={can('payments') ? run : undefined} />}
     </div>}
   </EventDialog>;
 }
@@ -286,6 +336,7 @@ export function EventOrders({ event, selector, revision, run, can, recovered, on
         const finance = financialState(order);
         const actions = [
           can('payments') && active && order.balance > 0 && 'payment',
+          can('payments') && can('manage_permissions') && active && order.balance > 0 && 'payment_link',
           can('rotate_tokens') && active && order.available > 0 && 'rotate',
           can('rotate_tokens') && active && order.qr_active && 'revoke',
           can('void') && order.status !== 'voided' && order.used === 0 && (order.paid === order.refunded || can('refund')) && 'void',
@@ -314,7 +365,7 @@ export function EventOrders({ event, selector, revision, run, can, recovered, on
     {dialog?.mode === 'sale' && <SaleForm event={event} revision={revision} can={can} run={run} onClose={close} onSaved={(receipt) => {
       setSearch(''); setFilter(''); setPage(0); setDialog({mode:'confirmation',receipt});
     }} />}
-    {dialog?.mode === 'detail' && <OrderDetails event={event} orderId={dialog.orderId} can={can} revision={revision} onClose={close} onTicket={openTicket} />}
+    {dialog?.mode === 'detail' && <OrderDetails event={event} orderId={dialog.orderId} can={can} revision={revision} onClose={close} onTicket={openTicket} run={run} />}
     {dialog?.mode === 'ticket' && can('tickets') && <EventDialog title="Entrada digital" onClose={close}>
       <DigitalTicketPanel key={dialog.orderId} eventId={event.id} orderId={dialog.orderId} eventImage={event.image_url ?? undefined} phone={dialog.phone} />
     </EventDialog>}

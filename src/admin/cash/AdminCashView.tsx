@@ -32,6 +32,7 @@ import type { InventoryData, InventorySubmission } from "../inventory/inventory.
 import { InventoryPurchaseLinesEditor, buildInventoryPurchaseLines, createInventoryPurchaseLine, inventoryPurchaseLinesValid, inventoryPurchaseTotal, rememberInventoryPurchasePresentations, type InventoryPurchaseDraftLine } from "../inventory/InventoryPurchaseLinesEditor";
 import { salesDayOptions } from "../../shared/operations/salesBusinessDate";
 import { sessionDetailUrl } from './sessionFinance';
+import { EventFinancialReport } from '../events/EventFinancialReport';
 
 const input =
   "w-full rounded-xl border border-white/20 bg-obsidian p-3 text-ivory";
@@ -660,6 +661,7 @@ export function AdminCashView({ embedded = false, initialAction = null, onClose 
               </Field>
             </div>
             {!monthSessions.length && <p className="text-mist">No hay jornadas en este mes. Puedes consultar los gastos sin jornada.</p>}
+            <EventFinancialReport cashMonth={month} revision={loadVersion.current} />
             {selected && (
               <section className={panel}>
                 <h2 className="text-xl">Arqueo · {selected.business_date}</h2>

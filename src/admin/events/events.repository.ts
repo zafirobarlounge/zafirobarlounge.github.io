@@ -139,7 +139,10 @@ export async function readEvents<T>(section: string, event?: string, filters?: F
 }
 
 export async function eventCommand(requestId: string, payload: Command) {
-  const { data, error } = await withRequestDeadline((signal) => getSupabaseClient().rpc('events_command', { request_id: requestId, payload }).abortSignal(signal));
+  const rpcPayload = payload.occurred_at
+    ? { ...payload, action: 'record_dated_payment', payment_action: payload.action }
+    : payload;
+  const { data, error } = await withRequestDeadline((signal) => getSupabaseClient().rpc('events_command', { request_id: requestId, payload: rpcPayload }).abortSignal(signal));
   if (error || !data) throw new Error('Resultado sin confirmar.');
   return data as Operation;
 }

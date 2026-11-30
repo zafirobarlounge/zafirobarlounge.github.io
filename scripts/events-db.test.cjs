@@ -195,14 +195,77 @@ test('Eventos y Reservas en PostgreSQL aislado', async (t) => {
 
     const bookingWithAdvance = { action:'reservation_create',client:'Reserva con anticipo al crear',starts_at:date(80),
       ends_at:date(140),people:2,agreed:30000,advance_mode:'pos_credit',amount:10000,method:'nequi',reference:'Ensayo' };
+    const outside = createEvent(8, -40, 1400, 'Eventos sin jornada');
+    const outsideId = randomUUID();
+    const reportMonth = sql("select to_char(clock_timestamp() at time zone 'America/Bogota','YYYY-MM');");
+    const financial = (section = 'outside_cash_activity', user = 'admin', event = outside.event_id, month = reportMonth) =>
+      read(section,event,{ month },user);
+    const cashCounts = () => sql('select (select count(*) from public.pos_sales_sessions),(select count(*) from public.pos_cash_movements);');
+    await t.test('Recaudos y devoluciones electrónicas sin Caja mantienen fecha, saldo, permisos y QR', () => {
+      const before = cashCounts();
+      const purchase = succeeds(outside.sale(2),undefined,'cashier');
+      const pass = ticket(outside.event_id,purchase.order_id,'cashier');
+      const payment = { action:'payment',event_id:outside.event_id,order_id:purchase.order_id,amount:20000,method:'nequi' };
+      assert.match(command(payment,undefined,'cashier').message,/referencia/);
+      const dated = { ...payment,action:'record_dated_payment',payment_action:'payment',reference:'NEQUI-QA-1',occurred_at:date(-5) };
+      assert.equal(command(dated,undefined,'door2').ok,false);
+      assert.match(command({ ...dated,occurred_at:date(5) }).message,/futuro/);
+      succeeds(dated,outsideId,'cashier');
+      succeeds(dated,outsideId,'cashier');
+      assert.match(lookup(outside.event_id,pass.token,false,'door2').message,/pago/);
+      succeeds({ ...payment,method:'bank_transfer',amount:30000,reference:'BANCO-QA-1' },undefined,'cashier');
+      const scan = lookup(outside.event_id,pass.token,false,'door2');
+      assert.equal(succeeds(redeem(scan,1,outside.event_id),undefined,'door2').state.available,1);
+      const refund = { action:'refund',event_id:outside.event_id,order_id:purchase.order_id,quantity:1,reason:'Ensayo sin jornada' };
+      assert.match(command({ ...refund,method:'cash' }).message,/jornada/);
+      assert.match(command({ ...refund,method:'bank_transfer',reference:'DEV',occurred_at:date(-20) }).message,/saldo negativo/);
+      succeeds({ ...refund,method:'bank_transfer',reference:'DEVO-QA-1' });
+      assert.match(lookup(outside.event_id,pass.token,false,'door2').message,/agotado/);
+
+      const booking = succeeds({ ...bookingWithAdvance,client:'Anticipo sin jornada',event_id:outside.event_id });
+      const reservation = { reservation_id:booking.reservation_id };
+      assert.match(command({ action:'reservation_refund',...reservation,amount:2000,method:'cash',reason:'Ensayo' }).message,/jornada/);
+      succeeds({ action:'reservation_refund',...reservation,amount:2000,method:'nequi',reason:'Ensayo',reference:'DEV-ANTICIPO' });
+      assert.equal(read('reservations',outside.event_id).find((item) => item.id===booking.reservation_id).refunded,2000);
+      assert.equal(before,cashCounts());
+
+      const entry = read('payments',outside.event_id,{ order_id:purchase.order_id },'cashier').find((row) => row.id===outsideId);
+      assert.equal(Date.parse(entry.occurred_at),Date.parse(dated.occurred_at));
+      assert.equal(entry.registered_by,'cashier@test.invalid');
+      assert.equal(entry.sales_session_id,null);
+      assert.equal(entry.reference,dated.reference);
+      const reconcile = { action:'settlement_reconcile',event_id:outside.event_id,order_id:purchase.order_id,
+        settlement_id:outsideId,reference:'EXTRACTO-QA-1' };
+      assert.equal(command(reconcile,undefined,'door2').ok,false);
+      succeeds(reconcile,undefined,'cashier');
+      assert.match(command(reconcile,undefined,'cashier').message,/conciliado/);
+      assert.equal(read('payments',outside.event_id,{order_id:purchase.order_id})
+        .find((row) => row.id===outsideId).reconciliation_reference,reconcile.reference);
+      assert.equal(cashCounts(),before);
+      assert.deepEqual(financial('outside_cash_activity','cashier').find((row) => row.method==='bank_transfer'),
+        { method:'bank_transfer',received:30000,refunded:25000,linked:0 });
+      const datedMonth = sql(`select to_char(${quote(dated.occurred_at)}::timestamptz at time zone 'America/Bogota','YYYY-MM');`);
+      const nequi = financial('financial_activity','admin',outside.event_id,datedMonth).find((row) => row.method==='nequi');
+      assert.deepEqual(nequi,{method:'nequi',received:datedMonth===reportMonth ? 30000 : 20000,
+        refunded:datedMonth===reportMonth ? 2000 : 0,linked:0});
+      assert.equal(financial('outside_cash_activity','door2'),null);
+      assert.equal(financial('financial_activity','cashier'),null);
+    });
+
     await t.test('Compra individual, compra múltiple, reemisión, caja y rechazo de pagos incompletos', () => {
       assert.equal(command(e.sale(1,25000), undefined, 'cashier').ok,false);
-      assert.equal(command(bookingWithAdvance).ok,false);
+      assert.equal(command({...bookingWithAdvance,method:'cash'}).ok,false);
       assert.deepEqual(read('reservations',null,{search:bookingWithAdvance.client}),[]);
       const opening = JSON.parse(sql(login('cashier') +
         `select public.pos_cash_open('${randomUUID()}', '{"action":"open","amount":0}');`));
       sid = opening.sales_session_id;
       assert.ok(sid);
+      assert.equal(sql(`select sales_session_id is null and not exists(select 1 from public.pos_cash_movements where id='${outsideId}')
+        from zafiro_events.settlements where id='${outsideId}';`),'t');
+      const backdated = randomUUID();
+      succeeds({ ...outside.sale(1,25000),action:'record_dated_payment',payment_action:'sale',method:'card',
+        reference:'TARJETA-QA',occurred_at:date(-1440) },backdated,'cashier');
+      assert.equal(sql(`select sales_session_id is null from zafiro_events.settlements where id='${backdated}';`),'t');
       const request = randomUUID();
       sale = succeeds(e.sale(4,100000),request,'cashier');
       assert.deepEqual(succeeds(e.sale(4,100000),request,'cashier'),sale);
@@ -494,11 +557,15 @@ test('Eventos y Reservas en PostgreSQL aislado', async (t) => {
     });
 
     await t.test('El arqueo incluye el módulo y su cierre conserva las entradas pagadas', () => {
+      const contribution = randomUUID();
+      sql(login('cashier')+`select public.pos_cash_command('${contribution}',${json({action:'movement',session:sid,
+        kind:'contribution',origin:'register',method:'cash',amount:25000,date:sql('select public.pos_sales_business_date();'),
+        concept:'Aporte QA para vincular después de arquear'})});`);
       const access = succeeds(e.sale(1,25000));
       const pass = ticket(e.event_id,access.order_id);
       const before = lookup(e.event_id,pass.token);
       assert.equal(before.ok,true);
-      const expected = Number(sql(`select public.pos_cash_components('${sid}')->>'cash';`));
+      const expected = Number(sql(`select (c->>'cash')::numeric+(c->>'contributions')::numeric from public.pos_cash_components('${sid}') c;`));
       const close = `select public.pos_cash_command('${randomUUID()}',${json({ action:'close',session:sid,amount:expected,expected })});`;
       const snapshot = JSON.parse(sql(login('cashier')+close));
       assert.equal(snapshot.expected,expected);
@@ -506,6 +573,24 @@ test('Eventos y Reservas en PostgreSQL aislado', async (t) => {
       assert.equal(snapshot.components.reservation_credits,40000);
       assert.equal(succeeds(redeem(before,1),undefined,'door').state.authorized,1);
       assert.equal(Number(sql(`select count(*) from public.pos_cash_movements where sales_session_id='${sid}' and kind='event_receipt' and amount=25000;`))>=2,true);
+      const frozen = () => sql(`select to_jsonb(c) from public.pos_cash_registers c where c.sales_session_id='${sid}';`);
+      const closed = frozen();
+      const counts = cashCounts();
+      const pending = succeeds(outside.sale(1));
+      const link = { action:'payment_link',event_id:outside.event_id,order_id:pending.order_id,source_cash_movement_id:contribution,amount:25000,reason:'Ingreso anterior verificado QA' };
+      assert.equal(command(link,undefined,'cashier').ok,false);
+      assert.match(command({...link,amount:23000}).message,/mismo importe/);
+      const linkId = randomUUID();
+      succeeds(link,linkId);
+      succeeds(link,linkId);
+      const another = succeeds(outside.sale(1));
+      assert.match(command({...link,order_id:another.order_id}).message,/ya está vinculado/);
+      const afterClose = succeeds({...link,action:'payment',method:'bank_transfer',reference:'BANCO-QA-CIERRE',order_id:another.order_id});
+      assert.equal(afterClose.state.paid,25000);
+      assert.equal(cashCounts(),counts);
+      assert.equal(frozen(),closed);
+      assert.deepEqual(financial('financial_activity').find((row) => row.method==='cash'),
+        {method:'cash',received:0,refunded:0,linked:25000});
     });
 
     await t.test('Duplicación atómica en borrador con tarifas y permisos intactos', () => {

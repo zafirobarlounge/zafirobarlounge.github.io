@@ -32,6 +32,8 @@ export const actionLabels: Record<string, string> = {
   redeem: 'Autorizar ingreso', void: 'Anular compra', refund: 'Reembolsar entradas', correct: 'Corregir ingreso',
   reservation_save: 'Guardar reserva', reservation_create: 'Crear reserva', reservation_status: 'Cambiar estado de reserva', reservation_payment: 'Cobrar reserva',
   reservation_refund: 'Reembolsar reserva', reservation_credit: 'Aplicar anticipo al POS',
+  payment_link: 'Vincular aporte de Caja', reservation_payment_link: 'Vincular aporte de Caja',
+  settlement_reconcile: 'Conciliar movimiento electrónico',
   permission: 'Actualizar permiso', lookup_denied: 'Consulta de acceso rechazada',
 };
 export const formText = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
