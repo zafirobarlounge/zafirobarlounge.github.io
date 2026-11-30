@@ -1,6 +1,7 @@
 import {
   categories,
   dateTime,
+  eventCashLabels,
   kinds,
   methods,
   money,
@@ -38,6 +39,8 @@ export function SessionFinanceDetail({
             ["Gastos con dinero del propietario", f.expenses.owner],
             ["Efectivo contado", r?.counted],
             ["Diferencia", r?.difference],
+            ...(c?.event_ticket_receipts === undefined ? [] : (Object.keys(eventCashLabels) as (keyof typeof eventCashLabels)[])
+              .map((key) => [eventCashLabels[key], c[key]])),
           ].map(([label, value]) => (
             <div key={String(label)}>
               <p className="text-sm text-mist">{label}</p>

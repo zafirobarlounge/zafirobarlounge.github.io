@@ -16,6 +16,8 @@ import {
   dateTime,
   expectedCash,
   kinds,
+  manualKinds,
+  eventCashLabels,
   methods,
   money,
   movementCsv,
@@ -108,7 +110,7 @@ export function AdminCashView({ embedded = false, initialAction = null, onClose 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [kind, setKind] = useState<Movement["kind"]>("expense");
+  const [kind, setKind] = useState<keyof typeof manualKinds>("expense");
   const [origin, setOrigin] = useState<Movement["origin"]>("register");
   const [category, setCategory] = useState<keyof typeof categories>("personal");
   const [includeInventory, setIncludeInventory] = useState(false);
@@ -401,10 +403,10 @@ export function AdminCashView({ embedded = false, initialAction = null, onClose 
                     className={input}
                     value={kind}
                     onChange={(e) =>
-                      setKind(e.target.value as Movement["kind"])
+                      setKind(e.target.value as keyof typeof manualKinds)
                     }
                   >
-                    <Options items={kinds} />
+                    <Options items={manualKinds} />
                   </select>
                 </Field>
                 <p className="text-sm text-mist">
@@ -684,6 +686,13 @@ export function AdminCashView({ embedded = false, initialAction = null, onClose 
                     </div>
                   ))}
                 </div>
+                {components?.event_ticket_receipts !== undefined && (
+                  <dl className="grid gap-3 border-t border-white/10 pt-3 sm:grid-cols-3 lg:grid-cols-5">
+                    {(Object.keys(eventCashLabels) as (keyof typeof eventCashLabels)[]).map((key) => (
+                      <div key={key}><dt className="text-sm text-mist">{eventCashLabels[key]}</dt><dd>{money(components[key] ?? 0)}</dd></div>
+                    ))}
+                  </dl>
+                )}
                 {register ? (
                   <p className="text-sm text-mist">
                     Base registrada por {register.opened_by} ·{" "}
@@ -842,7 +851,7 @@ export function AdminCashView({ embedded = false, initialAction = null, onClose 
                         {dateTime(m.voided_at)}
                       </p>
                     ) : (
-                      admin &&
+                      admin && m.kind in manualKinds &&
                       (!m.sales_session_id ||
                         data.sessions.some(
                           (s) =>

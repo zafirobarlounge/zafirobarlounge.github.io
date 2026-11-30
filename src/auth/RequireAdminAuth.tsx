@@ -1,9 +1,9 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useSupabaseAuth } from './SupabaseAuthProvider';
 
-export function RequireAdminAuth() {
+export function RequireAdminAuth({ eventsAllowed = false }: { eventsAllowed?: boolean }) {
   const location = useLocation();
-  const { authError, authReady, isAuthenticated, isAuthorized, isConfigured } = useSupabaseAuth();
+  const { authError, authReady, canAccessPos, eventPermissions, isAuthenticated, isAuthorized, isConfigured } = useSupabaseAuth();
 
   if (!isConfigured) {
     return (
@@ -24,6 +24,10 @@ export function RequireAdminAuth() {
 
   if (!isAuthorized) {
     return <Navigate to="/admin/login" replace state={{ from: location.pathname + location.search, denied: authError ?? true }} />;
+  }
+
+  if (!canAccessPos && !(eventsAllowed && eventPermissions.length > 0)) {
+    return <Navigate to="/admin/events" replace />;
   }
 
   return <Outlet />;

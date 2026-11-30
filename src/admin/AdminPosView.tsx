@@ -3566,7 +3566,7 @@ export function AdminPosView() {
                                 <div key={payment.id} className="rounded-[1rem] border border-white/8 bg-black/15 px-3 py-3 text-sm text-mist">
                                   <div className="flex flex-wrap items-start justify-between gap-3">
                                     <div>
-                                      <p className="font-medium text-ivory">{paymentMethodLabels[payment.method]}</p>
+                                      <p className="font-medium text-ivory">{payment.isReservationCredit ? 'Anticipo de reserva' : paymentMethodLabels[payment.method]}</p>
                                       <p className="mt-1 text-xs uppercase tracking-[0.18em] text-mist">{formatDateTime(payment.confirmedAt ?? payment.createdAt)}</p>
                                     </div>
                                     <div className="text-right">
@@ -3753,7 +3753,7 @@ export function AdminPosView() {
                                         <div key={payment.id} className="rounded-[1rem] border border-white/8 bg-black/15 px-3 py-3 text-sm text-mist">
                                           <div className="flex flex-wrap items-start justify-between gap-3">
                                             <div>
-                                              <p className="font-medium text-ivory">{paymentMethodLabels[payment.method]}</p>
+                                              <p className="font-medium text-ivory">{payment.isReservationCredit ? 'Anticipo de reserva' : paymentMethodLabels[payment.method]}</p>
                                               <p className="mt-1 text-xs uppercase tracking-[0.18em] text-mist">{formatDateTime(payment.confirmedAt ?? payment.createdAt)}</p>
                                             </div>
                                             <div className="text-right">
