@@ -2,7 +2,7 @@ import { useId, useState, type FormEvent } from 'react';
 import { Armchair, Check, Plus, Search } from 'lucide-react';
 import { dateTime, money } from '../cash/cash.domain';
 import type { EventRecord, Reservation, Table } from './events.repository';
-import { PaymentFields, SettlementList } from './EventOrders';
+import { CashSourceField, PaymentFields, paymentDate, SettlementList } from './EventOrders';
 import { localTime, bogotaTimestamp, reservationEnd } from './events.domain';
 import { actionLabels, Button, Field, FormOptions, Note, Options, Paging, reservationStatuses, reservationTransitions,
   gridClass, inputClass, formText, useEventsData, type RunCommand } from './events.ui';
@@ -38,7 +38,8 @@ function ReservationEditor({ booking, defaultEvent, events, tables, canReceive, 
     const result = await run({ action: booking ? 'reservation_save' : 'reservation_create', event_id: eventId || null,
       reservation_id: booking?.id, order_id: orderId || null, version: booking?.version,
       starts_at: bogotaTimestamp(start), ends_at: bogotaTimestamp(end), advance_mode: receivesAdvance ? mode : mode || 'reservation',
-      ...(receivesAdvance ? { amount: advance, method: formText(values,'method'), reference: formText(values,'reference') } : {}),
+      ...(receivesAdvance ? { amount: advance, method: formText(values,'method'), reference: formText(values,'reference'),
+        occurred_at: paymentDate(values) } : {}),
       agreed: formText(values,'agreed') || null, table_ids: values.getAll('table_ids'),
       ...Object.fromEntries(['client','phone','people','notes','services'].map((key) => [key, formText(values,key)])),
     });
@@ -121,6 +122,7 @@ function ReservationFinance({ booking, action, revision, run, finish }: {
 }) {
   const credit = action === 'reservation_credit';
   const refund = action === 'reservation_refund';
+  const linking = action === 'reservation_payment_link';
   const accounts = useEventsData<{ id: string; name: string; opened_at: string }[]>('accounts','',{ reservation_id: booking.id },revision,credit);
   const max = credit || refund ? (booking.paid ?? 0) - (booking.refunded ?? 0) - (booking.applied ?? 0) : booking.balance ?? 999999999999;
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -128,19 +130,20 @@ function ReservationFinance({ booking, action, revision, run, finish }: {
     const values = new FormData(event.currentTarget);
     const result = await run({ action, reservation_id: booking.id,
       ...Object.fromEntries([...values.keys()].map((key) => [key, formText(values,key)])),
+      occurred_at: paymentDate(values),
     });
     if (result?.ok) finish();
   }
   return <form onSubmit={(event) => void submit(event)} className="grid gap-3 rounded-xl border border-cyanGlow/20 p-3">
     <h4 className="font-semibold">{actionLabels[action]}</h4>
-    {credit && <Note>El importe reduce el saldo de la cuenta POS. El recaudo corresponde a la jornada que recibió el anticipo.</Note>}
-    {action === 'reservation_payment' && booking.advance_mode &&
+    {credit && <Note>El importe reduce el saldo de la cuenta POS. El recaudo se registró al recibir el anticipo.</Note>}
+    {(action === 'reservation_payment' || linking) && booking.advance_mode &&
       <p className="text-sm text-mist">Destino del anticipo · {advanceModes[booking.advance_mode]}</p>}
     <div className={gridClass}>
       <Field label="Importe (COP)"><input type="number" name="amount" className={inputClass} min={1} max={max} required /></Field>
       {credit ? <Field label="Cuenta POS abierta"><select name="account_id" className={inputClass} required><option value="">Selecciona una cuenta</option>
         {accounts.data?.map((account) => <option key={account.id} value={account.id}>{account.name} · {dateTime(account.opened_at)}</option>)}
-      </select></Field> : <PaymentFields />}
+      </select></Field> : linking ? <CashSourceField /> : <PaymentFields method="" />}
       {refund && <Field label="Motivo obligatorio"><textarea name="reason" maxLength={500} required className={inputClass} /></Field>}
     </div>
     {accounts.error && <Note tone="error">{accounts.error}</Note>}
@@ -173,10 +176,11 @@ function ReservationDetails({ booking, can, revision, run, onEdit, onClose }: {
         {booking.notes && <p className="whitespace-pre-wrap break-words text-sm">{booking.notes}</p>}
         <p className="text-sm text-mist">Acordado {booking.agreed == null ? 'sin definir' : money(booking.agreed)} · Recibido {money(booking.paid ?? 0)} · Saldo {booking.balance == null ? 'sin definir' : money(booking.balance)}
           {' · '}Reembolsado {money(booking.refunded ?? 0)} · Aplicado al POS {money(booking.applied ?? 0)}</p>
-        {(can('payments') || can('refund') || can('reports')) && <SettlementList eventId={booking.event_id ?? ''} reservationId={booking.id} revision={revision} />}
+        {(can('payments') || can('refund') || can('reports')) && <SettlementList eventId={booking.event_id ?? ''} reservationId={booking.id} revision={revision} run={can('payments') ? run : undefined} />}
         <div className="flex flex-wrap gap-2">
           {['pending','confirmed','in_progress'].includes(booking.status) && <Button onClick={onEdit}>Editar reserva y mesas</Button>}
           {can('payments') && allowPayment && <Button onClick={() => setAction('reservation_payment')}>Registrar anticipo o pago</Button>}
+          {can('payments') && can('manage_permissions') && allowPayment && <Button onClick={() => setAction('reservation_payment_link')}>Vincular aporte de Caja</Button>}
           {can('refund') && available > 0 && <Button onClick={() => setAction('reservation_refund')}>Reembolsar anticipo</Button>}
           {can('payments') && allowCredit && <Button onClick={() => setAction('reservation_credit')}>Aplicar anticipo al POS</Button>}
         </div>

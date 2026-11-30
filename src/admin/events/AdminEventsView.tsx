@@ -7,6 +7,7 @@ import { EventOrders, saleReceipt, type SaleReceipt } from './EventOrders';
 import { EventReservations } from './EventReservations';
 import { EventSettings } from './EventSettings';
 import { EventOverview } from './EventOverview';
+import { EventFinancialReport } from './EventFinancialReport';
 import { EventHistory } from './EventHistory';
 import { DialogFeedback, Empty, Loading, SectionHeading, SectionNav } from './events.layout';
 import { eventCommand, getOperation, type Command, type EventRecord, type Operation } from './events.repository';
@@ -185,8 +186,11 @@ function EventsWorkspace({ storageKey, permissions }: { storageKey: string; perm
           <RefreshCw size={16} aria-hidden="true" /><span className="hidden sm:inline">Actualizar</span>
         </Button>} />
         {available[tab] && <>
-          {tab === 'report' && (event ? <EventOverview eventId={event.id} revision={revision+reportRevision} />
-            : !eventList.loading && <Empty icon={LayoutDashboard} title="Selecciona un evento para ver sus indicadores" />)}
+          {tab === 'report' && <>
+            {event ? <EventOverview eventId={event.id} revision={revision+reportRevision} />
+              : !eventList.loading && <Empty icon={LayoutDashboard} title="Selecciona un evento para ver sus indicadores" />}
+            <EventFinancialReport revision={revision+reportRevision} />
+          </>}
           {tab === 'events' && <EventSettings key={creationRecovery} event={event} events={events} revision={revision} run={run} onSelected={setSelected}
             canManage={can('manage_events')} canManagePermissions={can('manage_permissions')} loading={eventList.loading} />}
           {tab === 'orders' && (event ? <EventOrders key={`${event.id}:${creationRecovery}`} event={event} selector={selector}

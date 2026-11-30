@@ -17,6 +17,7 @@
 | 5 | [202611300005_events_form_workflows.sql](../../../supabase/migrations/202611300005_events_form_workflows.sql) |
 | 6 | [202611300006_events_workspace_reads.sql](../../../supabase/migrations/202611300006_events_workspace_reads.sql) |
 | 7 | [202611300007_events_duplicate.sql](../../../supabase/migrations/202611300007_events_duplicate.sql) |
+| 8 | [202611300008_events_independent_payments.sql](../../../supabase/migrations/202611300008_events_independent_payments.sql) |
 
 La primera migración habilita RLS explícitamente en sus 12 tablas privadas. Pega el archivo completo, desde `begin;` hasta `commit;`, y ejecuta con **Run**. Si el editor sigue mostrando la advertencia de RLS para ese archivo completo, **Run without RLS** ejecuta el SQL tal cual, incluidos sus `ENABLE ROW LEVEL SECURITY`.
 
@@ -90,6 +91,8 @@ Anota modelo, versión del sistema, navegador, hora, paso y resultado. Para un f
 
 Comprueba primero si ya existe **una compra del módulo que figura pagada**. En ese caso abre la entrada y descarga el QR existente.
 
-La conciliación que se pudo verificar localmente aplica a **un aporte reversible, de la jornada actual sin arquear, cuyo efectivo corresponde a ese mismo pago**. Admin confirma identidad, importe, jornada y soporte. Crea la compra pendiente, registra el motivo y el ID previo al anular el aporte desde Caja, y confirma el pago por el mismo importe con ese ID como referencia. Comprueba la anulación auditada del aporte previo, un solo movimiento activo y el mismo efectivo esperado antes y después. Son dos operaciones, por lo que, ante una interrupción, verifica primero el estado de cada una. No uses este procedimiento para otra fuente de pago o un aporte que no representa ese recaudo.
+Si el recaudo ya figura como **aporte de efectivo de Caja** y corresponde íntegramente al mismo pago, Admin verifica el soporte y busca su ID en la exportación del detalle de Caja. En la compra pendiente o el detalle de la reserva, usa **Vincular aporte de Caja** con ese ID, el importe exacto y el motivo. La operación funciona para jornadas abiertas o arqueadas. El aporte queda vinculado una sola vez y conserva el arqueo original. Usa este flujo únicamente si el aporte representa ese mismo pago.
 
-Si el pago está en una **jornada arqueada** o en un movimiento que no se puede revertir, la conciliación queda bloqueada. Actualmente no hay vínculo con movimientos históricos que permita marcar esa compra pagada manteniendo intacto el recaudo original. Para las dos entradas de Rock en vivo, confirma en cuál caso cae el movimiento antes de confirmar el pago.
+Para un movimiento electrónico ya registrado en Eventos o Reservas, abre el detalle, elige **Conciliar** e indica la referencia del extracto o comprobante. Comprueba que el estado cambia a **Conciliado** y el recaudo total conserva su valor.
+
+Para comprobar la operación fuera de jornada en QA, registra una compra pendiente y confirma el pago con Nequi o transferencia y una referencia de prueba. Registra también un anticipo electrónico y verifica ambos en el **Resumen** de Eventos y en **Caja y gastos**. Repite el intento con efectivo y comprueba que exige una jornada actual con base inicial. Luego abre la jornada y verifica que sus totales de Caja no incorporan esos pagos previos.

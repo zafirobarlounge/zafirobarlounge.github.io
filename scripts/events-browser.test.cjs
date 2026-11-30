@@ -142,24 +142,25 @@ test('Eventos y Reservas en Chromium con respuestas de Supabase controladas', { 
             break;
           case 'events_command': {
             state.commands.push(input);
+            const action = input.payload.action === 'record_dated_payment' ? input.payload.payment_action : input.payload.action;
             const loss = state.loss;
             state.loss = '';
             if (loss === 'before') return route.abort('failed');
-            if (state.reject === input.payload.action) {
+            if (state.reject === action) {
               state.reject = '';
               response = {ok:false,message:'La operación fue rechazada. Revisa los datos.'};
-            } else if (input.payload.action === 'redeem') {
+            } else if (action === 'redeem') {
               state.used += input.payload.quantity;
               response = { ok: true, state: { used: state.used, available: 2-state.used, authorized: input.payload.quantity } };
-            } else if (input.payload.action === 'sale') {
+            } else if (action === 'sale') {
               state.registered = true;
               state.paid = input.payload.amount === order.total;
               response = { ok: true, order_id: orderId, event_id:eventId, state:{number:order.number,total:order.total,paid:input.payload.amount} };
-            } else if (['event_create','event_duplicate','reservation_create'].includes(input.payload.action)) {
+            } else if (['event_create','event_duplicate','reservation_create'].includes(action)) {
               response = { ok: true, event_id: eventId };
             } else {
-              if (input.payload.action === 'payment') state.paid = true;
-              if (input.payload.action === 'rotate') state.token = rotated;
+              if (action === 'payment') state.paid = true;
+              if (action === 'rotate') state.token = rotated;
               response = { ok: true, order_id: orderId };
             }
             state.outcome.set(input.request_id, response);
@@ -390,6 +391,7 @@ test('Eventos y Reservas en Chromium con respuestas de Supabase controladas', { 
         assert.equal(state.commands.length,1);
         await destination.selectOption('pos_credit');
         await method.selectOption('nequi');
+        await reservation.getByLabel('Referencia electrónica').fill('NEQUI-QA-TEST');
         state.loss = 'after';
         await reservation.getByRole('button',{name:'Guardar reserva'}).click();
         await page.getByRole('button',{name:'Recuperar operación'}).click();
@@ -403,6 +405,7 @@ test('Eventos y Reservas en Chromium con respuestas de Supabase controladas', { 
         assert.equal(booking.amount,'15000');
         assert.equal(booking.advance_mode,'pos_credit');
         assert.equal(booking.method,'nequi');
+        assert.equal(booking.reference,'NEQUI-QA-TEST');
 
         state.tariffs = [
           {id:typeId,name:'General',price:30000,presale_price:20000,presale_until:clock(20),active:true,courtesy:false},
@@ -453,11 +456,17 @@ test('Eventos y Reservas en Chromium con respuestas de Supabase controladas', { 
         await form.locator('select[name="payment"]').selectOption('partial');
         await form.getByLabel('Importe recibido (COP)').fill('10000');
         await form.locator('select[name="method"]').selectOption('card');
+        await form.getByLabel('Referencia electrónica').fill('TARJETA-QA-TEST');
+        await form.locator('input[name="occurred_at"]').fill('2026-01-04T16:30');
         await form.getByRole('button',{name:'Registrar compra y generar QR'}).click();
         await form.waitFor({state:'detached'});
         assert.equal(state.commands[0].payload.unit_price,24000);
         assert.equal(state.commands[0].payload.amount,10000);
         assert.equal(state.commands[0].payload.method,'card');
+        assert.equal(state.commands[0].payload.action,'record_dated_payment');
+        assert.equal(state.commands[0].payload.payment_action,'sale');
+        assert.equal(state.commands[0].payload.occurred_at,'2026-01-04T16:30:00-05:00');
+        assert.equal(state.commands[0].payload.reference,'TARJETA-QA-TEST');
         assert.equal(state.commands[0].payload.channel,'onsite');
       } finally { await context.close(); }
     });

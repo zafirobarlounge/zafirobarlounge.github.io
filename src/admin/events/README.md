@@ -14,10 +14,10 @@ El módulo vive en `/admin/events` y usa la navegación, las cuentas Supabase Au
 
 ### Caja
 
-1. Abre la jornada de la fecha operativa actual y registra la base inicial en **Caja y gastos** antes de cobrar. La fecha operativa cambia a las 06:00 en Bogotá.
+1. Para recibir o devolver efectivo, abre la jornada actual y registra la base inicial en **Caja y gastos**. La fecha operativa cambia a las 06:00 en Bogotá. Para cobros y devoluciones electrónicas, registra el método, la referencia y la fecha real del comprobante, aunque Caja esté cerrada.
 2. En **Entradas → Registrar venta**, elige el evento e indica comprador y cantidad. Si hay una sola tarifa disponible, se selecciona automáticamente. Revisa el total calculado a partir del precio vigente que devuelve Supabase. Si recibes pago, elige el método e indica el importe para un pago parcial. Puedes registrar canal, descuento autorizado, referencia y observaciones en **Opciones adicionales**.
 3. Usa **Ver entrada → Descargar PNG** o **Compartir** si el dispositivo admite compartir archivos. La reemisión usa el mismo QR. La regeneración requiere un permiso adicional y el QR anterior pierde vigencia.
-4. Para una compra pendiente o parcial, usa **Confirmar pago** antes del vencimiento. Una compra expirada libera el cupo. Si tiene recaudo, Admin puede anularla y devolver el saldo recibido con un movimiento de la jornada actual.
+4. Para una compra pendiente o parcial, usa **Confirmar pago** antes del vencimiento. Una compra expirada libera el cupo. Si tiene recaudo, Admin puede anularla y devolver el saldo según las reglas del método utilizado para la devolución.
 5. Con **Administrar reservas** puedes registrar al cliente, la fecha y las personas. Puedes asignar mesas al crearla o antes de confirmarla. El fin predeterminado es dos horas después del inicio, limitado por el fin del evento asociado. En **Configuración avanzada** puedes cambiar el fin, vincular un evento y una compra, o indicar servicios y total acordado. Con permiso de cobro, introduce el anticipo y selecciona el método y si corresponde al pago de la reserva o a crédito para consumo en el POS.
 6. Para liquidar un anticipo de consumo, abre la cuenta POS en una mesa de la reserva, carga los productos y usa **Aplicar anticipo al POS** en el detalle de la reserva. Solo aplica el saldo del anticipo que esté disponible y que la cuenta pueda absorber. La aplicación reduce la deuda de la cuenta y se muestra por separado en Caja. El dinero quedó registrado cuando se recibió.
 
@@ -30,7 +30,7 @@ El módulo vive en `/admin/events` y usa la navegación, las cuentas Supabase Au
 
 ### Rock en vivo
 
-Configura **Rock en vivo** en ZAFIRO Bar Lounge para el **viernes 4 de diciembre de 2026 a las 9:00 p. m. (Bogotá)**. Completa fin, horarios de acceso y ventas, capacidad, vigencia y tarifas con los datos reales aprobados. Registra **una compra de cantidad 2** para el comprador real y verifica la jornada y el estado de ese pago antes de registrarlo en Caja. Si el dinero ya figura en Caja, verifica primero el tipo y la jornada del movimiento con Admin. El caso de aporte reversible y el bloqueo para un movimiento arqueado se detallan en la [guía de QA](QA.md). Envía un solo PNG.
+Configura **Rock en vivo** en ZAFIRO Bar Lounge para el **viernes 4 de diciembre de 2026 a las 9:00 p. m. (Bogotá)**. Completa fin, horarios de acceso y ventas, capacidad, vigencia y tarifas con los datos reales aprobados. Registra **una compra de cantidad 2** para el comprador real. Si el dinero ya figura en Caja, verifica el tipo y el soporte del movimiento con Admin. Envía un solo PNG. [Guía de conciliación](QA.md)
 
 ## Instalación y pruebas
 
@@ -57,6 +57,7 @@ Antes de abrir las migraciones, sigue la [guía de QA](QA.md) y ejecuta su diagn
 | `202611300005_events_form_workflows.sql` | Creación con tarifa o anticipo en una transacción y precio de venta vigente |
 | `202611300006_events_workspace_reads.sql` | Datos de tarjetas, filtros de compras y reservas y consulta de disponibilidad de mesas |
 | `202611300007_events_duplicate.sql` | Duplicación en borrador del evento y sus tarifas en una sola transacción |
+| `202611300008_events_independent_payments.sql` | Pagos electrónicos fuera de jornada, reportes y conciliación |
 
 Configura `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` con el proyecto QA y abre la vista con HTTPS o mediante localhost para probar cámara. Crea una cuenta Admin, una Caja, una Recepción con permiso de un solo evento y una cuenta Mesero vinculada a una mesa. Comprueba los resultados con esas cuentas y con un navegador sin sesión. Recorre una venta de dos entradas, descarga, ingreso 1 + 1, intento con QR agotado y reconsulta durante un corte de conexión. Prueba por separado una reserva con anticipo aplicado al POS y arquea la jornada.
 
@@ -84,7 +85,9 @@ El token lleva el identificador de formato `ZAF1` y 256 bits aleatorios. La vali
 
 Solo el escaneo de un QR vigente devuelve una prueba firmada por usuario, compra, evento y versión de QR. La prueba vence después de tres minutos y permite una sola autorización. Las repeticiones del mismo identificador de operación recuperan el resultado original. Al confirmar, PostgreSQL revalida la prueba y el estado actual bajo bloqueo. El historial de `redemptions` es la fuente de verdad. El contador `used` se actualiza con el mismo movimiento en la misma transacción. La auditoría conserva estados y motivos con el UUID de operación, sin credenciales. Las consultas de acceso y sus confirmaciones tienen un límite de 120 intentos por cuenta y minuto. Ante una denegación relevante, la escritura de auditoría se hace después de revertir los cambios de negocio. Resumen se actualiza por consulta autoritativa cada 30 segundos mientras está visible y tras las operaciones del módulo.
 
-Los ingresos y reembolsos se contabilizan mediante `pos_cash_movements`. El arqueo incluye únicamente los cobros y reembolsos en efectivo. Los créditos de reservas se registran como aplicación a cuentas POS y quedan excluidos del nuevo recaudo. Los reembolsos ordinarios de reservas se limitan al anticipo aún sin aplicar. Una cuenta con un anticipo aplicado requiere el flujo de ajuste administrativo de Jornadas POS si hay que anular el consumo correspondiente; revisa el tratamiento de cualquier devolución posterior con Caja.
+El registro financiero de Eventos guarda la fecha real, método, importe, responsable y referencia. Los pagos y reembolsos asociados a una jornada abierta también figuran en `pos_cash_movements`. Los pagos electrónicos fuera de jornada aparecen por mes de la fecha real en **Resumen** de Eventos y en el apartado correspondiente de **Caja y gastos**. Solo los movimientos de efectivo en Caja afectan el efectivo esperado.
+
+Aplicar un anticipo a una cuenta del POS requiere una jornada vigente. La aplicación reduce el saldo de la cuenta y el recaudo permanece en el registro original. Los reembolsos ordinarios de reservas se limitan al anticipo disponible sin aplicar. Si hay que anular un consumo con un anticipo ya aplicado, usa el flujo de ajuste administrativo de Jornadas POS.
 
 ## Archivos y dependencias
 

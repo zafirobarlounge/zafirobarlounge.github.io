@@ -184,6 +184,7 @@ function harness({
       if (name.includes("AdminLayout")) return { AdminLayout: "layout" };
       if (name.includes("useModalScrollLock")) return { useModalScrollLock: () => {} };
       if (name.includes("cash.domain")) return domain.exports;
+      if (name === '../events/EventFinancialReport') return { EventFinancialReport:'event-financial-report' };
       if (name.includes("cash.repository"))
         return { loadCash: async () => structuredClone(data), saveCash: save, purgePreparationPrintJobsForClosedSession: async () => {} };
       if (name.includes("inventory.repository"))
@@ -253,12 +254,14 @@ test('consulta mensual limita jornadas y movimientos; cajero tiene enlace al UUI
   assert.ok(nodes(tree,'option').some(n=>n.props.value==='old'));
   assert.ok(!nodes(tree,'option').some(n=>n.props.value==='session'));
   assert.match(text(tree),/Gasto antiguo/);
+  assert.equal(nodes(tree,'event-financial-report')[0].props.cashMonth,'2020-02');
 });
 test('movimiento incrustado en POS abre solamente su modal y usa la jornada activa', async () => {
   const saves=[];
   const h=harness({embedded:true,initialAction:'movement',save:async(_,p)=>{saves.push(p);return {};}});
   h.render(); await settle(); const tree=h.render();
   assert.equal(nodes(tree,'layout').length,0);
+  assert.equal(nodes(tree,'event-financial-report').length,0);
   assert.equal(nodes(tree,'div').filter(n=>n.props.role==='dialog').length,1);
   assert.equal(nodes(tree,'form').length,1);
   submit(nodes(tree,'form')[0],{amount:'20',concept:'Taxi',category:'transport',date:'2026-09-27',notes:''});
