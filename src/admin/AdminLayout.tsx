@@ -19,13 +19,15 @@ const roleLabels: Record<string, string> = {
 };
 
 export function AdminLayout({ children, headerActions, headerMenuActions }: AdminLayoutProps) {
-  const { canAccessCatalog, canAccessPos, isAuthenticated, signOut, staffProfile, staffRoles, user } = useSupabaseAuth();
+  const { canAccessCatalog, canAccessPos, eventPermissions, isAuthenticated, signOut, staffProfile, staffRoles, user } = useSupabaseAuth();
   const location = useLocation();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
   const primaryRole = staffRoles[0] ? roleLabels[staffRoles[0]] ?? staffRoles[0] : null;
   const shouldShowAdminHubLink = isAuthenticated && canAccessCatalog && canAccessPos && location.pathname !== '/admin';
+  const showEventsLink = isAuthenticated && eventPermissions.length > 0 && location.pathname !== '/admin/events';
+  const showPosLink = isAuthenticated && canAccessPos && !canAccessCatalog && location.pathname === '/admin/events';
 
   useEffect(() => {
     const header = headerRef.current;
@@ -90,6 +92,8 @@ export function AdminLayout({ children, headerActions, headerMenuActions }: Admi
             </div>
             <div className="flex items-center gap-2">
               <div className="hidden sm:flex items-center gap-2">
+                {showEventsLink && <Link to="/admin/events" className="rounded-full border border-cyanGlow/25 px-3 py-2 text-sm text-cyanGlow">Eventos y Reservas</Link>}
+                {showPosLink && <Link to="/admin/pos" className="rounded-full border border-cyanGlow/25 px-3 py-2 text-sm text-cyanGlow">Volver al POS</Link>}
                 {shouldShowAdminHubLink ? (
                   <Link
                     to="/admin"
@@ -125,6 +129,8 @@ export function AdminLayout({ children, headerActions, headerMenuActions }: Admi
             </div>
             {isMobileMenuOpen ? (
               <div className="zafiro-dropdown-scroll absolute right-0 top-full z-50 mt-2 w-44 rounded-[1rem] border border-white/10 bg-[#0b0b0f] p-2 shadow-[0_16px_48px_rgba(0,0,0,0.35)] [--zafiro-dropdown-top:calc(var(--admin-header-height,7rem)+0.5rem)] sm:hidden">
+                {showEventsLink && <Link to="/admin/events" onClick={() => setIsMobileMenuOpen(false)} className="block px-3 py-2 text-sm text-cyanGlow">Eventos y Reservas</Link>}
+                {showPosLink && <Link to="/admin/pos" onClick={() => setIsMobileMenuOpen(false)} className="block px-3 py-2 text-sm text-cyanGlow">Volver al POS</Link>}
                 {shouldShowAdminHubLink ? (
                   <Link
                     to="/admin"

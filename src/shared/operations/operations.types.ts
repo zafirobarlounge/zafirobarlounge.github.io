@@ -94,6 +94,7 @@ export interface PosPayment {
   status: PaymentStatus;
   allocationMode: PaymentAllocationMode;
   amountApplied: number;
+  isReservationCredit?: boolean;
   amountReceived?: number | null;
   changeDue?: number | null;
   percentageApplied?: number | null;

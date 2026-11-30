@@ -19,10 +19,15 @@ export const categories = {
   maintenance: "Mantenimiento",
   other: "Otros",
 };
-export const kinds = {
+export const manualKinds = {
   expense: "Gasto pagado",
   contribution: "Aporte a caja",
   withdrawal: "Retiro de caja",
+};
+export const kinds = {
+  ...manualKinds,
+  event_receipt: "Pago de entradas o reservas",
+  event_refund: "Reembolso de entradas o reservas",
 };
 export interface Components {
   opening: number | null;
@@ -30,7 +35,19 @@ export interface Components {
   contributions: number;
   withdrawals: number;
   expenses: number;
+  event_ticket_receipts?: number;
+  event_ticket_refunds?: number;
+  reservation_receipts?: number;
+  reservation_refunds?: number;
+  reservation_credits?: number;
 }
+export const eventCashLabels = {
+  event_ticket_receipts: "Recaudo por entradas",
+  event_ticket_refunds: "Reembolsos de entradas",
+  reservation_receipts: "Recaudo por reservas",
+  reservation_refunds: "Reembolsos de reservas",
+  reservation_credits: "Anticipos aplicados al POS",
+} as const;
 export interface CashSession {
   id: string;
   session_label: string;

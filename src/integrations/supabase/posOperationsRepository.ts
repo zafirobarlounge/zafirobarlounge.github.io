@@ -1054,6 +1054,10 @@ export async function cancelClosedPaidOrderInSupabase(orderId: string, reason: s
     throw new Error('Esta venta ya esta anulada.');
   }
 
+  if (currentOrder.payments.some((payment) => payment.isReservationCredit)) {
+    throw new Error('Esta cuenta aplicó un anticipo de reserva. Revisa el ajuste con el administrador en Jornadas POS.');
+  }
+
   const pendingPayments = currentOrder.payments.filter((payment) => payment.status === 'pending');
   if (pendingPayments.length) {
     throw new Error('Esta venta tiene pagos pendientes por validar. Resuelvelos antes de anularla.');
@@ -2612,7 +2616,7 @@ function buildSalesSessionSummary(orders: PosOrderWithRelations[], payments: Pos
     }
   }
 
-  const confirmedPayments = payments.filter((payment) => payment.status === 'confirmed');
+  const confirmedPayments = payments.filter((payment) => payment.status === 'confirmed' && !payment.isReservationCredit);
   const paymentMethodMap = new Map<string, PosSalesSessionSummary['paymentMethods'][number]>();
   for (const payment of confirmedPayments) {
     const existing = paymentMethodMap.get(payment.method);
@@ -2732,6 +2736,7 @@ function mapPosPaymentRow(row: PosPaymentRow): PosPayment {
   return {
     allocationMode: row.allocation_mode as PaymentAllocationMode,
     amountApplied: Number(row.amount_applied),
+    isReservationCredit: Boolean(row.reservation_credit_id),
     amountReceived: row.amount_received == null ? null : Number(row.amount_received),
     changeDue: row.change_due == null ? null : Number(row.change_due),
     confirmedAt: row.confirmed_at,

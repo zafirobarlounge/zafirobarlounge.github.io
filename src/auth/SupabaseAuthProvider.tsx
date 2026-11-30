@@ -9,6 +9,7 @@ interface SupabaseAuthContextValue {
   authReady: boolean;
   canAccessCatalog: boolean;
   canAccessPos: boolean;
+  eventPermissions: string[];
   hasRole: (role: StaffRole) => boolean;
   isAuthenticated: boolean;
   isAuthorized: boolean;
@@ -32,6 +33,7 @@ export function SupabaseAuthProvider({ children }: PropsWithChildren) {
   const [isCatalogAdmin, setIsCatalogAdmin] = useState(false);
   const [staffProfile, setStaffProfile] = useState<StaffProfile | null>(null);
   const [staffRoles, setStaffRoles] = useState<StaffRole[]>([]);
+  const [eventPermissions, setEventPermissions] = useState<string[]>([]);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const isConfigured = isSupabaseConfigured();
@@ -45,29 +47,31 @@ export function SupabaseAuthProvider({ children }: PropsWithChildren) {
       setIsCatalogAdmin(false);
       setStaffProfile(null);
       setStaffRoles([]);
+      setEventPermissions([]);
       setAuthError(null);
       return;
     }
 
     const supabase = getSupabaseClient();
     let isMounted = true;
+    let authorizationVersion = 0;
+    let principal: string | null = null;
+    let scheduled = 0;
 
-    const resolveAuthorization = async (nextUser: User | null) => {
-      if (!nextUser) {
-        if (isMounted) {
-          setIsAuthorized(false);
-          setIsCatalogAdmin(false);
-          setStaffProfile(null);
-          setStaffRoles([]);
-          setAuthError(null);
-        }
-        return;
-      }
+    const clearAuthorization = () => {
+      setIsAuthorized(false);
+      setIsCatalogAdmin(false);
+      setStaffProfile(null);
+      setStaffRoles([]);
+      setEventPermissions([]);
+      setAuthError(null);
+    };
 
+    const resolveAuthorization = async (nextUser: User, version: number) => {
       const normalizedEmail = nextUser.email?.trim().toLowerCase();
       const emptyProfileResult = Promise.resolve({ data: null, error: null });
       const emptyRolesResult = Promise.resolve({ data: [] as { role: StaffRole }[], error: null });
-      const [{ data: catalogAdmin, error: adminError }, { data: profile, error: profileError }, { data: roles, error: rolesError }] =
+      const [{ data: catalogAdmin, error: adminError }, { data: profile, error: profileError }, { data: roles, error: rolesError }, { data: permissions }] =
         await Promise.all([
           supabase.rpc('is_catalog_admin'),
           normalizedEmail
@@ -76,17 +80,19 @@ export function SupabaseAuthProvider({ children }: PropsWithChildren) {
           normalizedEmail
             ? supabase.from('staff_role_assignments').select('role').eq('email', normalizedEmail)
             : emptyRolesResult,
+          supabase.rpc('events_permissions'),
         ]);
 
-      if (!isMounted) {
+      if (!isMounted || version !== authorizationVersion) {
         return;
       }
 
       if (adminError || profileError || rolesError) {
-        setIsAuthorized(false);
         setIsCatalogAdmin(false);
         setStaffProfile(null);
         setStaffRoles([]);
+        setEventPermissions(permissions ?? []);
+        setIsAuthorized(Boolean(permissions?.length));
         setAuthError(
           `No fue posible validar permisos operativos: ${adminError?.message ?? profileError?.message ?? rolesError?.message}`,
         );
@@ -108,50 +114,51 @@ export function SupabaseAuthProvider({ children }: PropsWithChildren) {
               roles: nextRoles,
             }
           : null;
-      const nextAuthorized = Boolean(catalogAdmin) || nextRoles.length > 0;
+      const nextAuthorized = Boolean(catalogAdmin) || nextRoles.length > 0 || Boolean(permissions?.length);
 
       setIsCatalogAdmin(Boolean(catalogAdmin));
       setStaffProfile(nextProfile);
       setStaffRoles(nextRoles);
+      setEventPermissions(permissions ?? []);
       setIsAuthorized(nextAuthorized);
       setAuthError(nextAuthorized ? null : 'Tu cuenta no tiene permisos para operar el backoffice de ZAFIRO.');
     };
 
-    supabase.auth
-      .getSession()
-      .then(async ({ data, error }) => {
-        if (!isMounted) {
-          return;
-        }
-
-        if (error) {
-          setAuthError(error.message);
-        }
-
-        setSession(data.session ?? null);
-        setUser(data.session?.user ?? null);
-        await resolveAuthorization(data.session?.user ?? null);
-      })
-      .finally(() => {
-        if (isMounted) {
-          setAuthReady(true);
-        }
-      });
-
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!isMounted) return;
+      const version = ++authorizationVersion;
+      const nextUser = nextSession?.user ?? null;
+      window.clearTimeout(scheduled);
+      if (principal !== (nextUser?.id ?? null)) {
+        principal = nextUser?.id ?? null;
+        clearAuthorization();
+        setAuthReady(false);
+      }
       setSession(nextSession ?? null);
-      setUser(nextSession?.user ?? null);
-      void resolveAuthorization(nextSession?.user ?? null).finally(() => {
-        if (isMounted) {
-          setAuthReady(true);
-        }
-      });
+      setUser(nextUser);
+      if (!nextUser) {
+        clearAuthorization();
+        setAuthReady(true);
+        return;
+      }
+      // Run requests after Supabase has finished dispatching its auth event.
+      scheduled = window.setTimeout(() => {
+        void resolveAuthorization(nextUser,version).catch(() => {
+          if (isMounted && version === authorizationVersion) {
+            clearAuthorization();
+            setAuthError('No fue posible validar los permisos de tu cuenta.');
+          }
+        }).finally(() => {
+          if (isMounted && version === authorizationVersion) setAuthReady(true);
+        });
+      },0);
     });
 
     return () => {
       isMounted = false;
+      window.clearTimeout(scheduled);
       subscription.unsubscribe();
     };
   }, [isConfigured]);
@@ -161,13 +168,14 @@ export function SupabaseAuthProvider({ children }: PropsWithChildren) {
       authError,
       authReady,
       canAccessCatalog: isCatalogAdmin,
-      canAccessPos: isAuthorized,
+      canAccessPos: staffRoles.length > 0,
+      eventPermissions,
       hasRole: (role) => staffRoles.includes(role),
       isAuthenticated: Boolean(session?.user),
       isAuthorized,
       isCatalogAdmin,
       isConfigured,
-      isPosStaff: isAuthorized,
+      isPosStaff: staffRoles.length > 0,
       session,
       signInWithPassword: async (email, password) => {
         if (!isConfigured) {
@@ -193,7 +201,7 @@ export function SupabaseAuthProvider({ children }: PropsWithChildren) {
       staffRoles,
       user,
     }),
-    [authError, authReady, isAuthorized, isCatalogAdmin, isConfigured, session, staffProfile, staffRoles, user],
+    [authError, authReady, eventPermissions, isAuthorized, isCatalogAdmin, isConfigured, session, staffProfile, staffRoles, user],
   );
 
   return <SupabaseAuthContext.Provider value={value}>{children}</SupabaseAuthContext.Provider>;

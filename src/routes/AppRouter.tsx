@@ -8,16 +8,22 @@ import { AdminPosSettingsView } from '../admin/AdminPosSettingsView';
 import { AdminSalesSessionsView } from '../admin/AdminSalesSessionsView';
 import { AdminCashView } from '../admin/cash/AdminCashView';
 import { AdminInventoryView } from '../admin/inventory/AdminInventoryView';
+import { lazy, Suspense } from 'react';
 import { AdminView } from '../admin/AdminView';
 import { HomeView } from '../views/HomeView';
 import { MenuView } from '../views/MenuView';
+
+const AdminEventsView = lazy(() => import('../admin/events/AdminEventsView'));
 
 export function AppRouter() {
   return (
     <Routes>
       <Route path="/admin/login" element={<AdminLoginView />} />
-      <Route element={<RequireAdminAuth />}>
+      <Route element={<RequireAdminAuth eventsAllowed />}>
         <Route path="/admin" element={<AdminView />} />
+        <Route path="/admin/events" element={<Suspense fallback={<p className="p-6 text-ivory" role="status">Cargando Eventos y Reservas…</p>}><AdminEventsView /></Suspense>} />
+      </Route>
+      <Route element={<RequireAdminAuth />}>
         <Route path="/admin/cash" element={<AdminCashView />} />
         <Route path="/admin/inventory" element={<AdminInventoryView />} />
         <Route path="/admin/pos" element={<AdminPosView />} />

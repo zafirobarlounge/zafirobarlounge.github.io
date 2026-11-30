@@ -3,7 +3,11 @@ import { AdminLayout } from './AdminLayout';
 import { useSupabaseAuth } from '../auth/SupabaseAuthProvider';
 
 export function AdminView() {
-  const { canAccessCatalog, canAccessPos, isCatalogAdmin, staffRoles, staffProfile } = useSupabaseAuth();
+  const { canAccessCatalog, canAccessPos, eventPermissions, isCatalogAdmin, staffRoles, staffProfile } = useSupabaseAuth();
+
+  if (!canAccessPos && eventPermissions.length > 0) {
+    return <Navigate to="/admin/events" replace />;
+  }
 
   if (canAccessPos && !canAccessCatalog) {
     return <Navigate to="/admin/pos" replace />;
@@ -14,6 +18,9 @@ export function AdminView() {
   }
 
   const availableModules = [
+    eventPermissions.length > 0
+      ? { cta: 'Abrir eventos y reservas', description: 'Entradas, control de acceso y reservas de mesas.', title: 'Eventos y Reservas', to: '/admin/events', tone: 'pos' }
+      : null,
     (isCatalogAdmin || staffRoles.some((role) => ['superadmin', 'cashier', 'bar', 'kitchen'].includes(role)))
       ? { cta: 'Abrir inventario', description: 'Existencias, entradas, solicitudes, conteos, mermas y consumo del POS.', title: 'Inventario', to: '/admin/inventory', tone: 'pos' }
       : null,

@@ -198,6 +198,7 @@ export interface Database {
           rejected_at: string | null;
           rejected_by_email: string | null;
           rejection_reason: string | null;
+          reservation_credit_id?: string | null;
           sales_session_id: string | null;
           status: string;
           target_item_ids: unknown;
@@ -391,6 +392,12 @@ export interface Database {
       };
     };
     Functions: {
+      events_permissions: { Args: Record<PropertyKey, never>; Returns: string[] };
+      events_read: { Args: { section: string; selected_event?: string; filters?: Record<string, unknown> }; Returns: unknown };
+      events_command: { Args: { request_id: string; payload: Record<string, unknown> }; Returns: unknown };
+      events_operation: { Args: { request_id: string }; Returns: unknown };
+      events_access_lookup: { Args: { selected_event: string; credential: string; by_number: boolean }; Returns: unknown };
+      events_ticket: { Args: { selected_event: string; purchase_id: string }; Returns: unknown };
       pos_session_report: { Args: Record<PropertyKey, never>; Returns: Record<string, unknown> };
       pos_session_report_v2: { Args: Record<PropertyKey, never>; Returns: Record<string, unknown> };
       pos_session_adjustment: { Args: { request_id: string; payload: Record<string, unknown> }; Returns: Record<string, unknown> };
