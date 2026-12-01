@@ -20,8 +20,8 @@ export function LocationSection({ business, dictionary, locale }: LocationSectio
           />
         </div>
 
-        <div className="grid gap-4 sm:gap-5 lg:col-span-8 lg:grid-cols-8 lg:grid-rows-[minmax(15rem,1fr)_minmax(13rem,1fr)] xl:gap-6">
-          <div className="interactive-card rounded-[1.75rem] border border-white/10 bg-[radial-gradient(circle_at_top,_rgba(36,107,255,0.16),_transparent_38%),rgba(255,255,255,0.04)] p-4 shadow-glow sm:p-6 lg:col-span-5 lg:row-span-2 xl:p-7">
+        <div className="grid gap-4 sm:gap-5 lg:col-span-8 lg:grid-cols-8 xl:gap-6">
+          <div className="interactive-card rounded-[1.75rem] border border-white/10 bg-[radial-gradient(circle_at_top,_rgba(36,107,255,0.16),_transparent_38%),rgba(255,255,255,0.04)] p-4 shadow-glow sm:p-6 lg:col-span-5 xl:p-7">
             <p className="text-xs uppercase tracking-[0.3em] text-cyanGlow/80">{dictionary.location.where}</p>
             <h3 className="mt-3 font-display text-[2rem] text-ivory sm:mt-4 sm:text-[2.35rem] xl:text-[2.9rem]">
               {business.city}, {business.region}
@@ -70,7 +70,6 @@ export function LocationSection({ business, dictionary, locale }: LocationSectio
                 </div>
               ))}
             </div>
-            <p className="mt-5 hidden text-sm leading-6 text-mist sm:block">{dictionary.location.hoursNote}</p>
           </div>
         </div>
       </div>

@@ -62,7 +62,6 @@ export interface HomeDictionary {
     arrivalLabel: string;
     whereDescription: string;
     hours: string;
-    hoursNote: string;
   };
   footer: {
     eyebrow: string;
@@ -140,7 +139,6 @@ const dictionaries: Record<Locale, HomeDictionary> = {
       arrivalLabel: 'Reference',
       whereDescription: 'An easy point to spot, meet up, and start the plan without detours.',
       hours: 'Hours',
-      hoursNote: 'Open Thursday to Sunday and holidays from 6:00 PM.',
     },
     footer: {
       eyebrow: 'ZAFIRO Bar Lounge',
@@ -155,7 +153,7 @@ const dictionaries: Record<Locale, HomeDictionary> = {
     metrics: [
       { label: 'Signature and featured cocktails', value: '18+' },
       { label: 'Cocktails, light bites, and stylish nights', value: 'Rooftop' },
-      { label: 'Best nights for reservations', value: 'Thu-Sun' },
+      { label: 'Open days', value: 'Tue–Sun' },
     ],
     languageToggle: { en: 'EN', es: 'ES' },
   },
@@ -217,7 +215,6 @@ const dictionaries: Record<Locale, HomeDictionary> = {
       arrivalLabel: 'Referencia',
       whereDescription: 'Un punto fácil de ubicar para encontrarse, llegar sin vueltas y dejar que la noche arranque sola.',
       hours: 'Horarios',
-      hoursNote: 'Abierto de jueves a domingo y festivos desde las 6:00 PM.',
     },
     footer: {
       eyebrow: 'ZAFIRO Bar Lounge',
@@ -232,7 +229,7 @@ const dictionaries: Record<Locale, HomeDictionary> = {
     metrics: [
       { label: 'Cócteles de autor y destacados', value: '18+' },
       { label: 'Cócteles, cocina ligera y noches con estilo', value: 'Rooftop' },
-      { label: 'Mejores noches para reservar', value: 'Jue-Dom' },
+      { label: 'Días de atención', value: 'Mar–Dom' },
     ],
     languageToggle: { en: 'EN', es: 'ES' },
   },
