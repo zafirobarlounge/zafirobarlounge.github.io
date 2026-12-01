@@ -179,22 +179,32 @@ export const businessInfo: BusinessInfo = {
   hours: [
     {
       day: {
-        en: 'Thursday to Sunday',
-        es: 'Jueves a domingo',
+        en: 'Tuesday to Thursday',
+        es: 'Martes a jueves',
       },
       time: {
-        en: 'From 6:00 PM until 1:00–2:00 AM',
-        es: 'Desde las 6:00 PM hasta la 1:00–2:00 AM',
+        en: '5:30 PM – 1:00 AM',
+        es: '5:30 p. m. – 1:00 a. m.',
       },
     },
     {
       day: {
-        en: 'Holidays',
-        es: 'Festivos',
+        en: 'Friday and Saturday',
+        es: 'Viernes y sábado',
       },
       time: {
-        en: 'From 6:00 PM with late closing',
-        es: 'Desde las 6:00 PM con cierre en la madrugada',
+        en: '6:30 PM – 2:00 AM',
+        es: '6:30 p. m. – 2:00 a. m.',
+      },
+    },
+    {
+      day: {
+        en: 'Sunday',
+        es: 'Domingos',
+      },
+      time: {
+        en: '5:30 PM – 1:00 AM',
+        es: '5:30 p. m. – 1:00 a. m.',
       },
     },
   ],
