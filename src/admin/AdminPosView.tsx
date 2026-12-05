@@ -885,7 +885,9 @@ export function AdminPosView() {
     [outstandingByItem, selectedCashierOrder],
   );
   const cashierProductGroups = useMemo(() => buildCashierProductGroups(selectedCashierOrder), [selectedCashierOrder]);
-  const canDeleteSelectedTable = Boolean(selectedTable && !selectedTable.activeOrder && !selectedTable.activeOrderId && selectedTable.status !== 'occupied');
+  const canDeleteSelectedTable = Boolean(
+    selectedTable && !selectedTable.activeOrder && !selectedTable.activeOrderId && selectedTable.status === 'inactive',
+  );
   const canMoveSelectedOrder = Boolean(selectedTable?.activeOrder && (actor.roles.includes('superadmin') || actor.roles.includes('waiter')));
   const canVoidProcessedItems = actor.roles.includes('superadmin') || actor.roles.includes('cashier');
   const createTableName = createTableForm.name.trim();
@@ -1524,7 +1526,7 @@ export function AdminPosView() {
     }
 
     if (!canDeleteSelectedTable) {
-      setErrorMessage('Solo puedes eliminar mesas que no tengan una cuenta activa.');
+      setErrorMessage('Solo puedes eliminar una mesa inactiva, sin cuenta activa y que no este ocupada.');
       return;
     }
 
@@ -2595,7 +2597,7 @@ export function AdminPosView() {
                 ) : null}
               </div>
               {selectedTable && !hasCreateTableText && !canDeleteSelectedTable ? (
-                <p className="mt-3 text-sm text-mist">Solo puedes eliminar una mesa cuando no tenga cuenta activa ni este ocupada.</p>
+                <p className="mt-3 text-sm text-mist">Marca la mesa como inactiva y verifica que no tenga cuenta activa antes de eliminarla.</p>
               ) : null}
               </div>
             </details>

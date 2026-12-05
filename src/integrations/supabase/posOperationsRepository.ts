@@ -535,6 +535,10 @@ export async function deletePosTableInSupabase(tableId: string, actor: PosActorC
     throw new Error('No puedes eliminar una mesa que sigue marcada como ocupada.');
   }
 
+  if (table.status !== 'inactive') {
+    throw new Error('Debes marcar la mesa como inactiva antes de eliminarla.');
+  }
+
   const { error } = await supabase.from('pos_tables').delete().eq('id', tableId);
   throwIfError(error, 'No fue posible eliminar la mesa');
 

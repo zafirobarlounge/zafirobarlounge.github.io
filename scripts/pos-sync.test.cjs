@@ -40,6 +40,17 @@ test('POS vende productos disponibles aunque no estén visibles en la web', () =
   assert.doesNotMatch(loader, /menu_items_public|visible/);
 });
 
+test('physical table deletion is limited to inactive tables without an account', () => {
+  const repository = readFileSync(path.join(root, repositoryPath), 'utf8');
+  const view = readFileSync(path.join(root, posPath), 'utf8');
+  const deletion = repository.match(/export async function deletePosTableInSupabase[\s\S]*?\r?\n}\r?\n/)[0];
+
+  assert.match(deletion, /table\.status !== 'inactive'/);
+  assert.match(deletion, /from\('pos_tables'\)\.delete\(\)\.eq\('id', tableId\)/);
+  assert.match(view, /selectedTable\.status === 'inactive'/);
+  assert.match(view, /Marca la mesa como inactiva/);
+});
+
 test('anulación entregada exige destinos simples o por ingrediente y nunca clasifica consumo del cliente', () => {
   const line = { consumption_line_id:'line-1',item_id:'item-1',item_name:'Pan',base_unit:'unit',quantity:1,already_resolved:0,destination:null };
   const resolve = loadNamedHelpers(posPath, ['buildInventoryVoidResolution']);
