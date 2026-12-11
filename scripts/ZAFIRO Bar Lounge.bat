@@ -12,9 +12,10 @@ if not exist "%CHROME%" (
 )
 
 set "ZAFIRO_PROFILE=%LOCALAPPDATA%\ZAFIRO\ChromePOSPrinting"
-set "ZAFIRO_URL=http://localhost:5173/admin/pos?zafiro-kiosk-printing=1"
+rem El POS abre el login si hace falta y recupera este parametro al iniciar sesion.
+set "ZAFIRO_URL=https://zafirobarlounge.github.io/admin/pos?zafiro-kiosk-printing=1"
 
-rem This is an isolated Chrome profile. It never reuses the user's regular profile.
-start "ZAFIRO POS - impresion" "%CHROME%" --user-data-dir="%ZAFIRO_PROFILE%" --kiosk-printing --no-first-run --no-default-browser-check --new-window "%ZAFIRO_URL%"
+rem Perfil aislado de Chrome para ZAFIRO Admin e impresion sin dialogos.
+start "ZAFIRO Bar Lounge" "%CHROME%" --user-data-dir="%ZAFIRO_PROFILE%" --kiosk-printing --no-first-run --no-default-browser-check --new-window "%ZAFIRO_URL%"
 
 endlocal
