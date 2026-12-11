@@ -352,6 +352,22 @@ function PresentationDialog({ data,initial,destinationId,busy,onClose,onSave,onD
   const [sourceId,setSourceId]=useState('');
   const [query,setQuery]=useState('');
   const [searching,setSearching]=useState(false);
+  const pickerRef=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if (!searching) return;
+    const closeOutside=(event:Event)=>{
+      if (event.target instanceof Node && !pickerRef.current?.contains(event.target)) {
+        setSearching(false);
+        setQuery('');
+      }
+    };
+    document.addEventListener('pointerdown',closeOutside,true);
+    document.addEventListener('focusin',closeOutside);
+    return ()=>{
+      document.removeEventListener('pointerdown',closeOutside,true);
+      document.removeEventListener('focusin',closeOutside);
+    };
+  },[searching]);
   const itemsById=useMemo(()=>new Map(data.items.map(row=>[row.id,row])),[data.items]);
   const compatible=data.presentations.filter(row=>item && row.content_unit===item.base_unit && itemsById.get(row.item_id)?.base_unit===item.base_unit);
   const source=compatible.find(row=>row.id===sourceId);
@@ -385,14 +401,18 @@ function PresentationDialog({ data,initial,destinationId,busy,onClose,onSave,onD
         </label>}
       </div>
       {initial || createMode ? <input id="presentation-name" className={inputClass} value={name} onChange={e=>setName(e.target.value)} placeholder="Ej. Paquete x6 o Bolsa 200 g"/> :
-        <div onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget)){setSearching(false);setQuery('');}}}>
+        <div ref={pickerRef}>
           <input id="presentation-name" className={inputClass} placeholder="Buscar presentación existente..."
             value={searching?query:(source?name:'')} onFocus={()=>setSearching(true)} onClick={()=>setSearching(true)}
             onChange={e=>{setQuery(e.target.value);setSearching(true);}}
             onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(searching && matches.length===1)copyPresentation(matches[0]);}}}/>
           {searching && <div className="mt-1 max-h-48 overflow-y-auto rounded-xl border border-white/10 bg-black/30">
-            {matches.map(row=><button key={row.id} type="button" className="block w-full px-3 py-2 text-left text-sm text-ivory hover:bg-white/10 focus:bg-white/10"
-              onClick={()=>copyPresentation(row)}>{optionLabel(row)}</button>)}
+            {matches.map(row=><button key={row.id} type="button" className="block min-h-11 w-full px-3 py-2 text-left text-sm text-ivory hover:bg-white/10 focus:bg-white/10"
+              onMouseDown={e=>e.preventDefault()}
+              onClick={()=>{
+                copyPresentation(row);
+                pickerRef.current?.querySelector('input')?.blur();
+              }}>{optionLabel(row)}</button>)}
             {!matches.length && <p className="p-3 text-sm text-mist">Sin coincidencias. Activa Crear para escribir un nombre.</p>}
           </div>}
           {source && <p className="mt-1 text-xs text-mist">Origen: {itemsById.get(source.item_id)?.name}</p>}
