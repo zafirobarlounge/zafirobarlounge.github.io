@@ -29,7 +29,7 @@ export const paymentDate = (form: FormData) => bogotaTimestamp(formText(form,'oc
 function PaymentMethodField({ method, onChange }: { method: string; onChange: (method: string) => void }) {
   return <Field label="Método de pago"><select name="method" className={inputClass} value={method} onChange={(event) => onChange(event.target.value)} required>
     <option value="" disabled>Selecciona un método</option><Options items={eventMethods} />
-  </select>{method === 'cash' && <span className="text-xs text-mist">El efectivo requiere una jornada de Caja abierta con base inicial.</span>}</Field>;
+  </select>{method === 'cash' && <span className="text-xs text-mist">Con Caja abierta y base inicial, el efectivo se registra en la jornada actual. Sin Caja habilitada, queda en Eventos y Reservas.</span>}</Field>;
 }
 
 function ElectronicPaymentFields() {

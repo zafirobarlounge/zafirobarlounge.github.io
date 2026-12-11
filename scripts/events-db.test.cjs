@@ -217,14 +217,12 @@ test('Eventos y Reservas en PostgreSQL aislado', async (t) => {
       const scan = lookup(outside.event_id,pass.token,false,'door2');
       assert.equal(succeeds(redeem(scan,1,outside.event_id),undefined,'door2').state.available,1);
       const refund = { action:'refund',event_id:outside.event_id,order_id:purchase.order_id,quantity:1,reason:'Ensayo sin jornada' };
-      assert.match(command({ ...refund,method:'cash' }).message,/jornada/);
       assert.match(command({ ...refund,method:'bank_transfer',reference:'DEV',occurred_at:date(-20) }).message,/saldo negativo/);
       succeeds({ ...refund,method:'bank_transfer',reference:'DEVO-QA-1' });
       assert.match(lookup(outside.event_id,pass.token,false,'door2').message,/agotado/);
 
       const booking = succeeds({ ...bookingWithAdvance,client:'Anticipo sin jornada',event_id:outside.event_id });
       const reservation = { reservation_id:booking.reservation_id };
-      assert.match(command({ action:'reservation_refund',...reservation,amount:2000,method:'cash',reason:'Ensayo' }).message,/jornada/);
       succeeds({ action:'reservation_refund',...reservation,amount:2000,method:'nequi',reason:'Ensayo',reference:'DEV-ANTICIPO' });
       assert.equal(read('reservations',outside.event_id).find((item) => item.id===booking.reservation_id).refunded,2000);
       assert.equal(before,cashCounts());
@@ -252,10 +250,60 @@ test('Eventos y Reservas en PostgreSQL aislado', async (t) => {
       assert.equal(financial('financial_activity','cashier'),null);
     });
 
+    await t.test('Eliminar jornada conserva los $80.000, la compra, el evento y cada campo histórico', () => {
+      const event = createEvent(6);
+      const target = randomUUID();
+      const other = randomUUID();
+      const receipt = randomUUID();
+      sql("alter table zafiro_events.orders alter column number restart with 13;");
+      const purchase = succeeds(event.sale(4,80000),receipt,'cashier');
+      const refund = randomUUID();
+      // Include an electronic event movement without a receipt reference as permitted inside Caja.
+      sql(login()+`reset role;
+        insert into public.pos_sales_sessions(id,business_date,session_label,status,closed_at,opened_by_email)
+          values('${target}','2026-12-04','QA #13','closed',now(),'admin@test.invalid'),
+                ('${other}','2026-12-04','Otra jornada','closed',now(),'admin@test.invalid');
+        insert into public.pos_orders(sales_session_id,opened_by_email,closed_at)
+          select '${other}','QA',now() from generate_series(1,9);
+        insert into public.pos_payments(order_id,sales_session_id,method,status,allocation_mode,amount_applied,created_by_email)
+          select o.id,'${other}','cash','confirmed','amount',100,'QA' from
+          (select id,row_number() over(order by id) as n from public.pos_orders where sales_session_id='${other}') o
+          join generate_series(0,11) i on i%9+1=o.n;
+        insert into public.pos_cash_registers(sales_session_id,opening_amount,opened_by,closed_at,closed_by,counted,expected,difference,components)
+          values('${target}',1000,'QA',now(),'QA',81000,81000,0,'{}');
+        update zafiro_events.settlements set sales_session_id='${target}' where id='${receipt}';
+        insert into zafiro_events.settlements(id,order_id,direction,amount,method,sales_session_id)
+          values('${refund}','${purchase.order_id}','refund',100,'card','${target}');
+        insert into public.pos_cash_movements(id,event_settlement_id,sales_session_id,kind,concept,amount,expense_date,method,origin,created_by)
+          values ('${receipt}','${receipt}','${target}','event_receipt','Pago de entradas #13',80000,current_date,'cash','register','QA'),
+                 ('${refund}','${refund}','${target}','event_refund','Reembolso QA',100,current_date,'card','business','QA');`);
+      const stable = () => sql(`select jsonb_build_array(
+        (select to_jsonb(o) from zafiro_events.orders o where id='${purchase.order_id}'),
+        (select to_jsonb(e) from zafiro_events.events e where id='${event.event_id}'),
+        (select jsonb_agg(to_jsonb(m)-'origin'-'sales_session_id' order by id) from public.pos_cash_movements m where id in ('${receipt}','${refund}')),
+        (select jsonb_agg(to_jsonb(s)-'detached_session_id'-'sales_session_id' order by id) from zafiro_events.settlements s where id in ('${receipt}','${refund}')),
+        (select jsonb_agg(s order by id) from public.pos_sales_sessions s where id<>'${target}'),
+        (select jsonb_agg(o order by id) from public.pos_orders o),
+        (select jsonb_agg(p order by id) from public.pos_payments p));`);
+      const before = stable();
+      sql(login()+`select public.delete_pos_sales_session('${target}');`);
+      assert.equal(stable(),before);
+      assert.equal(sql(`select count(*) from public.pos_cash_movements m join zafiro_events.settlements s on m.event_settlement_id=s.id
+        where s.detached_session_id='${target}' and s.sales_session_id is null and m.sales_session_id is null and m.origin='business';`),'2');
+      assert.equal(sql(`select (select count(*) from public.pos_cash_registers where sales_session_id='${target}')
+        +(select count(*) from public.pos_sales_sessions where id='${target}');`),'0');
+    });
+
     await t.test('Compra individual, compra múltiple, reemisión, caja y rechazo de pagos incompletos', () => {
-      assert.equal(command(e.sale(1,25000), undefined, 'cashier').ok,false);
-      assert.equal(command({...bookingWithAdvance,method:'cash'}).ok,false);
-      assert.deepEqual(read('reservations',null,{search:bookingWithAdvance.client}),[]);
+      const independentId = randomUUID();
+      const counts = cashCounts();
+      const independentEvent = createEvent(2);
+      const independentSale = independentEvent.sale(1,25000);
+      const independent = succeeds(independentSale,independentId,'cashier');
+      assert.deepEqual(succeeds(independentSale,independentId,'cashier'),independent);
+      succeeds({action:'refund', event_id:independentEvent.event_id, order_id:independent.order_id, quantity:1, method:'cash',reason:'QA'});
+      assert.equal(sql(`select count(*) from zafiro_events.settlements where order_id='${independent.order_id}' and method='cash' and sales_session_id is null;`),'2');
+      assert.equal(cashCounts(),counts);
       const opening = JSON.parse(sql(login('cashier') +
         `select public.pos_cash_open('${randomUUID()}', '{"action":"open","amount":0}');`));
       sid = opening.sales_session_id;

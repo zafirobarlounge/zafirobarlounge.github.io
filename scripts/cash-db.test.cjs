@@ -689,6 +689,11 @@ test("PostgreSQL aislado: finanzas, transiciones, RLS, protección histórica y 
     });
     sql(readFileSync('supabase/migrations/202612040007_safe_pos_table_deletion.sql','utf8'));
     sql(readFileSync('supabase/migrations/202612100001_delete_reconciled_sales_session.sql','utf8'));
+    sql("create role service_role; create function auth.uid() returns uuid language sql stable as $$select (auth.jwt()->>'sub')::uuid$$;");
+    for (const file of require('node:fs').readdirSync('supabase/migrations').filter(f => f.startsWith('20261130')).sort()) {
+      sql(readFileSync('supabase/migrations/' + file,'utf8'));
+    }
+    sql(readFileSync('supabase/migrations/202612100002_events_independent_cash_without_session.sql','utf8'));
     await t.test('eliminar jornada con arqueo es atómico y respeta ajustes, movimientos y Caja', () => {
       const admin = login('admin@test.invalid');
       const session = randomUUID();
@@ -707,6 +712,7 @@ test("PostgreSQL aislado: finanzas, transiciones, RLS, protección histórica y 
         (id,sales_session_id,kind,concept,amount,expense_date,method,origin,created_by)
         values(gen_random_uuid(),'${session}','contribution','QA',1,current_date,'cash','register','qa');`;
       fails('begin;' + movement + admin + remove(session), 'registros financieros');
+      fails(admin + `update public.pos_payments set amount_applied=1 where id='${payment}';`, 'tiene ajustes');
       assert.equal(sql(`select count(*) from public.pos_cash_registers where sales_session_id='${session}';`),'1');
       sql(admin + remove(session));
       assert.equal(sql(`select (select count(*) from public.pos_sales_sessions where id='${session}')

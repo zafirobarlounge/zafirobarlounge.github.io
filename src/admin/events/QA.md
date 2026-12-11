@@ -95,4 +95,16 @@ Si el recaudo ya figura como **aporte de efectivo de Caja** y corresponde ínteg
 
 Para un movimiento electrónico ya registrado en Eventos o Reservas, abre el detalle, elige **Conciliar** e indica la referencia del extracto o comprobante. Comprueba que el estado cambia a **Conciliado** y el recaudo total conserva su valor.
 
-Para comprobar la operación fuera de jornada en QA, registra una compra pendiente y confirma el pago con Nequi o transferencia y una referencia de prueba. Registra también un anticipo electrónico y verifica ambos en el **Resumen** de Eventos y en **Caja y gastos**. Repite el intento con efectivo y comprueba que exige una jornada actual con base inicial. Luego abre la jornada y verifica que sus totales de Caja no incorporan esos pagos previos.
+### Recaudos independientes y eliminación de una jornada en QA
+
+1. En una copia aislada, comprueba la estructura de la migración 008 con la consulta siguiente. Ambos valores deben ser no nulos. Aplica después `202612100002_events_independent_cash_without_session.sql` sobre la versión que ya incluye `202612100001_delete_reconciled_sales_session.sql`.
+
+   ```sql
+   select to_regprocedure('zafiro_events.post_cash(uuid,uuid,uuid,text,bigint,text,text,text)'),
+          to_regclass('zafiro_events.event_settlements_financial_date');
+   ```
+
+2. Sin Caja abierta, confirma una entrada en efectivo y un anticipo con Nequi y referencia. Comprueba su fecha, usuario e importe en Eventos. Abre Caja y verifica que el saldo inicial excluye ambos pagos. Cobra otra entrada en efectivo y comprueba que ahora incrementa el efectivo esperado.
+3. En la copia de QA, guarda la fila completa de la compra #13, su evento, su settlement y el movimiento de $80.000. Guarda también la segunda jornada del 04/12 y sus 9 pedidos y 12 pagos. Anota los UUID para consultar por ID después del borrado.
+4. Como superadmin, elimina desde el historial la jornada cerrada que solo tiene el recaudo. Comprueba que desaparecieron la jornada y su fila de `pos_cash_registers`. Compara las filas guardadas: en el movimiento solo cambian `sales_session_id` a NULL y `origin` a `business`. En el settlement, `sales_session_id` pasa a NULL y `detached_session_id` conserva el UUID de origen. El resto debe coincidir, incluidos evento, compra y registros de la segunda jornada.
+5. Repite en QA con un movimiento ordinario o un ajuste. Comprueba que se rechaza la eliminación y que se conservan el arqueo y todos los vínculos.
