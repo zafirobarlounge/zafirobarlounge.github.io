@@ -369,13 +369,33 @@ function PresentationDialog({ data,initial,destinationId,busy,onClose,onSave,onD
     };
   },[searching]);
   const itemsById=useMemo(()=>new Map(data.items.map(row=>[row.id,row])),[data.items]);
-  const compatible=data.presentations.filter(row=>item && row.content_unit===item.base_unit && itemsById.get(row.item_id)?.base_unit===item.base_unit);
-  const source=compatible.find(row=>row.id===sourceId);
-  const optionLabel=(row:InventoryData['presentations'][number])=>
-    `${row.name} · ${itemsById.get(row.item_id)?.name} · ${row.content_per_package} ${inventoryUnitLabels[row.content_unit]}`;
-  const matches=compatible.filter(row=>optionLabel(row).toLocaleLowerCase('es').includes(query.trim().toLocaleLowerCase('es')));
-  const copyPresentation=(row:InventoryData['presentations'][number])=>{
-    setSourceId(row.id); setName(row.name); setContent(String(row.content_per_package));
+  const unit=item?.base_unit;
+  const options=useMemo(()=>{
+    const groups=new Map<string,{name:string;content:number;articles:Map<string,string>}>();
+    if (!unit) return [];
+    for (const row of data.presentations) {
+      const article=itemsById.get(row.item_id);
+      if (!article || article.base_unit!==unit || row.content_unit!==unit) continue;
+      const name=row.name.trim().replace(/\s+/g,' ');
+      const content=Number(row.content_per_package);
+      const key=JSON.stringify([name.toLocaleLowerCase('es'),content,unit]);
+      let group=groups.get(key);
+      if (!group) {
+        group={name,content,articles:new Map()};
+        groups.set(key,group);
+      }
+      group.articles.set(article.id,article.name);
+    }
+    return Array.from(groups,([key,{name,content,articles}])=>({
+      key,name,content,articleNames:Array.from(articles.values()).join(', '),
+      label:`${name} · ${content} ${inventoryUnitLabels[unit]} · ${articles.size} ${articles.size===1?'artículo':'artículos'}`,
+    }));
+  },[data.presentations,itemsById,unit]);
+  const source=options.find(option=>option.key===sourceId);
+  const search=query.trim().replace(/\s+/g,' ').toLocaleLowerCase('es');
+  const matches=options.filter(option=>`${option.label} ${option.articleNames}`.toLocaleLowerCase('es').includes(search));
+  const copyPresentation=(option:(typeof options)[number])=>{
+    setSourceId(option.key); setName(option.name); setContent(String(option.content));
     setCostDisplay(''); setCostValue(null); setValidationError(null); setSearching(false); setQuery('');
   };
   const changeDestination=(id:string)=>{
@@ -407,15 +427,15 @@ function PresentationDialog({ data,initial,destinationId,busy,onClose,onSave,onD
             onChange={e=>{setQuery(e.target.value);setSearching(true);}}
             onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(searching && matches.length===1)copyPresentation(matches[0]);}}}/>
           {searching && <div className="mt-1 max-h-48 overflow-y-auto rounded-xl border border-white/10 bg-black/30">
-            {matches.map(row=><button key={row.id} type="button" className="block min-h-11 w-full px-3 py-2 text-left text-sm text-ivory hover:bg-white/10 focus:bg-white/10"
+            {matches.map(option=><button key={option.key} type="button" className="block min-h-11 w-full px-3 py-2 text-left text-sm text-ivory hover:bg-white/10 focus:bg-white/10"
               onMouseDown={e=>e.preventDefault()}
               onClick={()=>{
-                copyPresentation(row);
+                copyPresentation(option);
                 pickerRef.current?.querySelector('input')?.blur();
-              }}>{optionLabel(row)}</button>)}
+              }}>{option.label}<span className="block truncate text-xs text-mist" title={option.articleNames}>{option.articleNames}</span></button>)}
             {!matches.length && <p className="p-3 text-sm text-mist">Sin coincidencias. Activa Crear para escribir un nombre.</p>}
           </div>}
-          {source && <p className="mt-1 text-xs text-mist">Origen: {itemsById.get(source.item_id)?.name}</p>}
+          {source && <p className="mt-1 text-xs text-mist">En uso por: {source.articleNames}</p>}
         </div>}
     </div>
     <Field label={`Contenido por paquete/envase en ${item?inventoryUnitLabels[item.base_unit]:'unidad base'}`}><input className={inputClass} type="number" min="0.001" step="0.001" value={content} onChange={(e)=>setContent(e.target.value)}/></Field><Field label="Costo sugerido por paquete o envase (COP, opcional)"><input className={inputClass} inputMode="decimal" value={costDisplay} onChange={(e)=>{const formatted=inventoryMoneyInput(e.target.value);setCostDisplay(formatted.display);setCostValue(formatted.value);}} placeholder="7.000"/></Field><p className="text-sm text-mist">El costo sugerido solo precarga futuras recepciones. La unidad coincide con la base del artículo; no se convierten gramos y mililitros. Editar nombre, conversión o sugerencia no cambia recepciones históricas.</p>{validationError?<div role="alert" className="rounded-[0.9rem] border border-amberGlow/30 bg-amberGlow/[0.08] p-3 text-sm text-amber-100">{validationError}</div>:null}{initial?<button type="button" className={dangerButton} disabled={busy} onClick={()=>onDelete(initial.id)}>Eliminar presentación</button>:null}<DialogButtons busy={busy} onClose={onClose} label="Guardar presentación"/></form></Dialog>;
