@@ -93,6 +93,24 @@ test('safe inactive POS table deletion preserves closed financial history', asyn
     `);
 
     sql(readFileSync('supabase/migrations/202612040007_safe_pos_table_deletion.sql', 'utf8'));
+    sql(readFileSync('supabase/migrations/202612100001_delete_reconciled_sales_session.sql', 'utf8'));
+    sql(readFileSync('supabase/migrations/202612110001_fix_pos_updated_at.sql', 'utf8'));
+
+    await t.test('el mesero puede ocupar la mesa y agregar el primer producto al borrador', () => {
+      const table = randomUUID();
+      const order = randomUUID();
+      const actor = 'waiter@test.invalid';
+      assert.equal(sql(login(actor) + `
+        insert into public.pos_tables(id,code,name,type,zone,updated_at)
+          values('${table}','DRAFT','Mesa borrador','fixed','salon','2000-01-01');
+        insert into public.pos_orders(id,table_id,opened_by_email) values('${order}','${table}','${actor}');
+        update public.pos_tables set active_order_id='${order}', assigned_staff_email='${actor}', status='occupied' where id='${table}';
+        insert into public.pos_order_items(order_id,product_name,product_slug,prep_area,quantity,unit_price,total_price,created_by_email)
+          values('${order}','Agua','agua','bar',1,1000,1000,'${actor}');
+        select t.status, t.updated_at>'2000-01-01', i.operational_status from public.pos_tables t
+          join public.pos_order_items i on i.order_id=t.active_order_id where t.id='${table}';
+      `), 'occupied|t|draft');
+    });
 
     const financialSnapshot = sql(`select jsonb_build_object(
       'order',(select to_jsonb(o)-'table_id' from public.pos_orders o where id='${ids.order}'),
