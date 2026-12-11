@@ -687,6 +687,31 @@ test("PostgreSQL aislado: finanzas, transiciones, RLS, protección histórica y 
       fails(`update public.pos_session_adjustments set reason='bypass';`,'inmutables');
       assert.equal(originalData(),unchanged);
     });
+    sql(readFileSync('supabase/migrations/202612040007_safe_pos_table_deletion.sql','utf8'));
+    sql(readFileSync('supabase/migrations/202612100001_delete_reconciled_sales_session.sql','utf8'));
+    await t.test('eliminar jornada con arqueo es atómico y respeta ajustes, movimientos y Caja', () => {
+      const admin = login('admin@test.invalid');
+      const session = randomUUID();
+      const remove = (id) => `select public.delete_pos_sales_session('${id}');`;
+      const register = (id) => `insert into public.pos_cash_registers
+        (sales_session_id,opening_amount,opened_by,closed_at,closed_by,counted,expected,difference,components)
+        values ('${id}',0,'qa',now(),'qa',0,0,0,'{}');`;
+      sql(admin + `insert into public.pos_sales_sessions(id,session_label,business_date,status,opened_by_email,closed_at)
+        values ('${session}','QA',current_date,'closed','qa',now());`);
+      sql(register(session));
+      fails(login() + remove(session), 'Solo superadmin');
+      fails(admin + remove(sid), 'jornada abierta');
+      fails(admin + remove(legacy), 'tiene ajustes');
+      fails(admin + `update public.pos_sales_sessions set notes='QA' where id='${session}';`, 'Caja cerrada');
+      const movement = `insert into public.pos_cash_movements
+        (id,sales_session_id,kind,concept,amount,expense_date,method,origin,created_by)
+        values(gen_random_uuid(),'${session}','contribution','QA',1,current_date,'cash','register','qa');`;
+      fails('begin;' + movement + admin + remove(session), 'registros financieros');
+      assert.equal(sql(`select count(*) from public.pos_cash_registers where sales_session_id='${session}';`),'1');
+      sql(admin + remove(session));
+      assert.equal(sql(`select (select count(*) from public.pos_sales_sessions where id='${session}')
+        + (select count(*) from public.pos_cash_registers where sales_session_id='${session}');`),'0');
+    });
   } finally {
     execFileSync(
       exe("pg_ctl"),
