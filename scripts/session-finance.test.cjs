@@ -286,12 +286,12 @@ function text(n) {
         ? ""
         : String(n);
 }
-test('superadmin conserva ajustes de fechas con arqueo, pero no puede eliminarlo', async () => {
+test('superadmin puede eliminar una jornada cerrada con arqueo sin ajustes', async () => {
   const h=reportHarness({roles:['superadmin'],reconciled:true});
   h.render(); await settle(); h.render(); await settle();
   const buttons=nodes(h.render(),'button');
   assert.equal(buttons.find(n=>text(n)==='Ajustar fechas').props.disabled,false);
-  assert.equal(buttons.find(n=>text(n)==='Eliminar jornada').props.disabled,true);
+  assert.equal(buttons.find(n=>text(n)==='Eliminar jornada').props.disabled,false);
 });
 
 test("cajero consulta/exporta sin controles administrativos y enlace expande fuera del mes al recargar", async () => {

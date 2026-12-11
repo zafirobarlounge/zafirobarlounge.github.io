@@ -633,7 +633,6 @@ export function AdminSalesSessionsView() {
 
             {detailSessions.map((session) => {
               const isExpanded = expandedSessionId === session.id;
-              const reconciled = Boolean(cashData?.registers.find(r => r.sales_session_id === session.id)?.closed_at);
               const canEdit = access.manage && Boolean(cashData) && !cashLoading && session.status === 'closed';
               const sessionSales = closedSales.filter((order) => order.salesSessionId === session.id && isPaidClosedSale(order));
               const cashTotal = getSalesSessionCashTotal(session);
@@ -745,8 +744,8 @@ export function AdminSalesSessionsView() {
                                 setDeleteErrorMessage(null);
                                 setSessionPendingDelete(session);
                               }}
-                              disabled={reconciled || Boolean(session.adjustments?.length) || busySessionId === session.id}
-                              title={reconciled || session.adjustments?.length ? 'No se puede eliminar una jornada con arqueo o ajustes' : undefined}
+                              disabled={Boolean(session.adjustments?.length) || busySessionId === session.id}
+                              title={session.adjustments?.length ? 'No se puede eliminar una jornada con ajustes' : undefined}
                               className={dangerButtonClassName}
                             >
                               {busySessionId === session.id ? 'Eliminando...' : 'Eliminar jornada'}
@@ -868,7 +867,7 @@ export function AdminSalesSessionsView() {
             <p className="text-[0.68rem] uppercase tracking-[0.22em] text-rose-200">Eliminar jornada</p>
             <h2 className="mt-2 font-display text-2xl text-ivory">{sessionPendingDelete.sessionLabel}</h2>
             <p className="mt-3 text-sm leading-6 text-mist">
-              Esta accion elimina la jornada del historial. No elimina cuentas, productos ni pagos asociados.
+              Esta acción elimina la jornada del historial y su arqueo de Caja, si existe.
             </p>
             {deleteErrorMessage ? (
               <div className="mt-4 rounded-[1rem] border border-rose-200/20 bg-rose-200/10 px-4 py-3 text-sm leading-6 text-rose-100">
