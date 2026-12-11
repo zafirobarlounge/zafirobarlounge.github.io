@@ -16,7 +16,7 @@ export function EventFinancialReport({ cashMonth, revision }: { cashMonth?: stri
       {!outsideCash && <Field label="Mes del movimiento"><input type="month" className={inputClass} value={month}
         onChange={(change) => { if (change.target.value) setMonth(change.target.value); }} /></Field>}
     </div>
-    {outsideCash && <p className="text-sm text-mist">Estos pagos electrónicos quedan registrados por su fecha real. El arqueo de Caja se calcula por jornada.</p>}
+    {outsideCash && <p className="text-sm text-mist">Estos recaudos y devoluciones quedan en Eventos y Reservas por su fecha real. Cada arqueo incluye solo los movimientos de su jornada.</p>}
     {activity.loading && <p role="status" className="text-sm text-mist">Cargando movimientos…</p>}
     {activity.error && <Note tone="error">{activity.error}</Note>}
     {activity.data?.length === 0 && <p className="text-sm text-mist">No hay movimientos en este mes.</p>}

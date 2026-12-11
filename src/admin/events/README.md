@@ -14,7 +14,7 @@ El módulo vive en `/admin/events` y usa la navegación, las cuentas Supabase Au
 
 ### Caja
 
-1. Para recibir o devolver efectivo, abre la jornada actual y registra la base inicial en **Caja y gastos**. La fecha operativa cambia a las 06:00 en Bogotá. Para cobros y devoluciones electrónicas, registra el método, la referencia y la fecha real del comprobante, aunque Caja esté cerrada.
+1. El efectivo se registra en la jornada operativa actual si tiene Caja abierta con base inicial. En cualquier otro caso, el recaudo o devolución se registra en Eventos y Reservas. La fecha operativa cambia a las 06:00 en Bogotá. Para pagos electrónicos fuera de jornada, indica la referencia del comprobante.
 2. En **Entradas → Registrar venta**, elige el evento e indica comprador y cantidad. Si hay una sola tarifa disponible, se selecciona automáticamente. Revisa el total calculado a partir del precio vigente que devuelve Supabase. Si recibes pago, elige el método e indica el importe para un pago parcial. Puedes registrar canal, descuento autorizado, referencia y observaciones en **Opciones adicionales**.
 3. Usa **Ver entrada → Descargar PNG** o **Compartir** si el dispositivo admite compartir archivos. La reemisión usa el mismo QR. La regeneración requiere un permiso adicional y el QR anterior pierde vigencia.
 4. Para una compra pendiente o parcial, usa **Confirmar pago** antes del vencimiento. Una compra expirada libera el cupo. Si tiene recaudo, Admin puede anularla y devolver el saldo según las reglas del método utilizado para la devolución.
