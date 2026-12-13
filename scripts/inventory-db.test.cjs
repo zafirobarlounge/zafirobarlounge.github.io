@@ -82,6 +82,7 @@ test('PostgreSQL aislado: inventario, permisos, conversiones, POS e idempotencia
     sql(readFileSync('supabase/migrations/202610010022_inventory_pending_submissions_by_kind.sql', 'utf8'));
     sql(readFileSync('supabase/migrations/202610120023_inventory_receipt_multi_request_allocations.sql', 'utf8'));
     sql(readFileSync('supabase/migrations/202610120024_inventory_submission_receipt_history.sql', 'utf8'));
+    sql(readFileSync('supabase/migrations/202612120001_inventory_configuration_export.sql', 'utf8'));
     sql(`truncate public.inventory_realtime_events;`);
     sql(`insert into public.admin_users(email) values ('admin@test.invalid');
       insert into public.staff_profiles(email,full_name,is_active) values ('super@test.invalid','Superadmin',true),('cashier@test.invalid','Caja',true),('bar@test.invalid','Bar',true),('kitchen@test.invalid','Cocina',true),('waiter@test.invalid','Mesero',true),('inactive@test.invalid','Inactivo',false);
@@ -794,6 +795,72 @@ test('PostgreSQL aislado: inventario, permisos, conversiones, POS e idempotencia
       assert.equal(countResult.created_initial_counts,1);
       assert.equal(sql("select count(*) from public.inventory_movements m join public.inventory_items i on i.id=m.item_id where i.import_code='IMPORT_CERO' and m.movement_type='initial_count';"),'1');
       assert.equal(sql("select current_quantity from public.inventory_item_valuations v join public.inventory_items i on i.id=v.item_id where i.import_code='IMPORT_CERO';"),'0.000');
+    });
+
+    await t.test('Excel maestro exporta configuración y acepta solo altas incrementales', () => {
+      const XLSX = require('xlsx');
+      const { createInventoryConfigurationWorkbook, parseInventoryWorkbook } = require('./inventory-workbook-test-helper.cjs');
+      const admin = 'admin@test.invalid';
+      const exportConfig = () => JSON.parse(sql(login(admin) + 'select public.inventory_export_configuration();'));
+      const item = command(admin, { action: 'save_item', name: 'Agua QA maestro', areas: ['bar'], base_unit: 'unit' });
+      const code = 'INV_' + item.id.replaceAll('-', '').toUpperCase();
+      assert.equal(item.import_code, code);
+      assert.equal(sql(`select import_code from public.inventory_items where id='${legacyItemId}';`), 'INV_' + legacyItemId.replaceAll('-', '').toUpperCase());
+      command(admin, { action: 'initial_count', item_id: item.id, quantity: 407, initial_unit_cost: 897 });
+      command(admin, { action: 'save_presentation', item_id: item.id, name: 'Caja QA', content_per_package: 6, content_unit: 'unit', suggested_package_cost: 5500 });
+      sql(`insert into public.menu_items(source_key,legacy_id,slug,hoja_origen,tipo,name,orden) values
+        ('qa::agua::1',9700,'qa-agua','test','Bebida','Agua QA',0), ('qa::mixta::1',9701,'qa-mixta','test','Bebida','Mixta QA',0);`);
+      const component = {item_id: item.id, quantity_base: 2, controls_inventory: true};
+      command(admin, {action:'save_recipe',menu_item_source_key:'qa::agua::1', components:[component]});
+      const extra = command(admin, {action:'save_item',name:'Extra QA maestro',areas:['bar'],base_unit:'gram'});
+      command(admin, {action:'save_recipe',menu_item_source_key:'qa::mixta::1', components:[component,{item_id:extra.id, controls_inventory:false}]});
+      fails(login('bar@test.invalid') + 'select public.inventory_export_configuration();', 'Solo administraci');
+
+      const original = exportConfig();
+      const book = createInventoryConfigurationWorkbook(original);
+      const sheetRows = name => XLSX.utils.sheet_to_json(book.Sheets[name]);
+      assert.ok(sheetRows('Articulos').every(row => row.existencia_inicial == null && row.costo_unitario_inicial == null));
+      assert.equal(sheetRows('Presentaciones').find(row => row.codigo_articulo === code).costo_sugerido, 5500);
+      assert.equal(sheetRows('ConsumoMenu').filter(row => row.producto_menu === 'qa::agua::1').length, 1);
+      assert.ok(!sheetRows('ConsumoMenu').some(row => row.producto_menu === 'qa::mixta::1'));
+      assert.ok(sheetRows('Pendientes').some(row => row.articulo_relacion === 'qa::mixta::1'));
+      const serialize = () => XLSX.write(book, {type:'buffer', bookType:'xlsx'});
+      function importBook() {
+        const buffer = serialize();
+        const parsed = parseInventoryWorkbook(buffer);
+        assert.deepEqual(Array.from(parsed.errors), []);
+        assert.equal(parsed.payload.configuration_only, true);
+        const hash = require('node:crypto').createHash('sha256').update(buffer).digest('hex');
+        return commitImport(admin, parsed.payload, hash);
+      }
+      const stock = () => sql(`select count(*), (select current_quantity from public.inventory_item_valuations where item_id='${item.id}') from public.inventory_movements;`);
+      const before = stock();
+      const same = importBook();
+      assert.deepEqual([same.created_articles, same.created_presentations, same.created_menu_associations, same.created_initial_counts], [0,0,0,0]);
+      assert.deepEqual(exportConfig(), original);
+      XLSX.utils.sheet_add_aoa(book.Sheets.Articulos, [['MAESTRO_NUEVO','Artículo maestro nuevo','bar','unidad','operativo',null,null,1,2,'QA','No']], {origin:-1});
+      XLSX.utils.sheet_add_aoa(book.Sheets.Presentaciones, [['MAESTRO_NUEVO','Bolsa QA',3,'unidad',123,'QA','No']], {origin:-1});
+      XLSX.utils.sheet_add_aoa(book.Sheets.ConsumoMenu, [['qa::agua::1',extra.import_code,4,'gramo','parcial']], {origin:-1});
+      const extended = importBook();
+      assert.deepEqual([extended.created_articles, extended.created_presentations, extended.created_menu_associations, extended.created_initial_counts], [1,1,1,0]);
+      const after = exportConfig();
+      assert.deepEqual(after.articles.filter(a => a.code !== 'MAESTRO_NUEVO'), original.articles);
+      assert.deepEqual(after.presentations.filter(p => p.item_code !== 'MAESTRO_NUEVO'), original.presentations);
+      assert.equal(after.articles.find(a => a.code === 'MAESTRO_NUEVO').active, false);
+      assert.equal(after.presentations.find(p => p.item_code === 'MAESTRO_NUEVO').active, false);
+      const parsed = parseInventoryWorkbook(serialize());
+      assert.deepEqual(previewImport(admin, parsed.payload).errors, []);
+      const incomplete = structuredClone(parsed.payload);
+      incomplete.menu_consumption = incomplete.menu_consumption.filter(row => row.item_code !== code);
+      assert.ok(previewImport(admin, incomplete).errors.some(error => error.includes('Conflicto en receta')));
+      const added = parsed.payload.articles.find(a => a.code === 'MAESTRO_NUEVO');
+      added.active = true;
+      assert.throws(() => commitImport(admin, parsed.payload, 'c'.repeat(64)), /conflictos/);
+      assert.deepEqual(exportConfig(), after);
+      added.active = false;
+      added.initial_quantity = 1;
+      assert.throws(() => commitImport(admin, parsed.payload, 'd'.repeat(64)), /conflictos/);
+      assert.equal(stock(), before);
     });
 
     await t.test('historiales paginados usan cursores deterministas, filtros PostgreSQL y exportacion completa', () => {

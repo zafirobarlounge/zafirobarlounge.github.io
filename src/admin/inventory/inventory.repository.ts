@@ -1,7 +1,7 @@
 import { getSupabaseClient } from '../../integrations/supabase/client';
 import type { RealtimeChannel, RealtimePostgresChangesPayload } from '@supabase/supabase-js';
 import type { InventoryArea, InventoryCursor, InventoryCursorPage, InventoryData, InventoryMenuAlert, InventoryMovement, InventoryReceipt, InventorySubmission, InventorySubmissionKind, InventorySubmissionReceiptApplication, InventoryUsageType, PosInventoryArea } from './inventory.domain';
-import type { InventoryImportPayload } from './inventory-import';
+import type { InventoryConfiguration, InventoryImportPayload } from './inventory-import';
 
 export type InventoryRealtimeEventKind = 'movement' | 'submission' | 'receipt' | 'configuration';
 let inventoryRealtimeChannelSequence = 0;
@@ -150,6 +150,12 @@ export interface InventoryImportServerPreview {
   initial_count_count: number;
   warnings: string[];
   errors: string[];
+}
+
+export async function loadInventoryConfiguration() {
+  const { data, error } = await getSupabaseClient().rpc('inventory_export_configuration' as never);
+  if (error) throw new Error(`No se pudo exportar el inventario: ${error.message}`);
+  return data as unknown as InventoryConfiguration;
 }
 
 export async function previewInventoryImport(payload: InventoryImportPayload) {
