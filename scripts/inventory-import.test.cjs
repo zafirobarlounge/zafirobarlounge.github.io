@@ -1,14 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
-const vm = require('node:vm');
-const ts = require('typescript');
 const XLSX = require('xlsx');
 
-const source = ts.transpileModule(readFileSync('src/admin/inventory/inventory-import.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true } }).outputText;
-const sandbox = { exports: {}, require, crypto: require('node:crypto').webcrypto, ArrayBuffer, Uint8Array, Map, Set, Number, String, Object };
-vm.runInNewContext(source, sandbox);
-const { parseInventoryWorkbook, createInventoryTemplateWorkbook } = sandbox.exports;
+const { parseInventoryWorkbook, createInventoryTemplateWorkbook } = require('./inventory-workbook-test-helper.cjs');
 const headers = {
   Articulos: ['codigo','nombre','area','unidad_base','existencia_inicial','costo_unitario_inicial','minimo','objetivo','observaciones'],
   Presentaciones: ['codigo_articulo','presentacion','contenido','unidad','costo_sugerido','observaciones'],
