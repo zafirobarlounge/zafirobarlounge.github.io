@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import menuExcelTemplateUrl from '../../../data/ZafiroMenu.xlsx?url';
 import type { MenuDataCollection, MenuDataItem } from '../../shared/menu/menu.types';
 import {
   buildAdminMenuDrafts,
@@ -73,6 +74,46 @@ const excelEditableFields: AdminMenuEditableFieldKey[] = [
   'orden',
   'imagen',
 ];
+
+export async function downloadCurrentMenuExcel(items: MenuDataItem[]) {
+  const response = await fetch(menuExcelTemplateUrl);
+  if (!response.ok) {
+    throw new Error('No se pudo cargar la plantilla del menú.');
+  }
+
+  const template = XLSX.read(await response.arrayBuffer(), { type: 'array' });
+  const { sheets } = parseWorkbookContext(template);
+  const firstSheet = sheets[0];
+  if (!firstSheet?.headerRow.length) {
+    throw new Error('La plantilla del menú no contiene encabezados.');
+  }
+
+  const sheetsByName = new Map(sheets.map(({ sheetName, headerRow }) => [
+    sheetName.toLowerCase(),
+    { sheetName, headerRow, rows: [] as Record<string, unknown>[] },
+  ]));
+
+  buildAdminMenuDrafts(items).forEach((draft) => {
+    const sheetName = draft.hojaOrigen || firstSheet.sheetName;
+    const sheetKey = sheetName.toLowerCase();
+    const sheet = sheetsByName.get(sheetKey) ?? { sheetName, headerRow: firstSheet.headerRow, rows: [] };
+    const headerKeys = buildHeaderKeyMap(sheet.headerRow);
+    const row = applyDraftToRawRow({}, draft, headerKeys);
+    setHeaderValue(row, headerKeys, 'no', draft.id);
+    setHeaderValue(row, headerKeys, 'ingredientes', draft.original.ingredientes);
+    setHeaderValue(row, headerKeys, 'preparacion', draft.original.preparacion);
+    setHeaderValue(row, headerKeys, 'emplatado', draft.original.emplatado);
+    sheet.rows.push(row);
+    sheetsByName.set(sheetKey, sheet);
+  });
+
+  const workbook = XLSX.utils.book_new();
+  sheetsByName.forEach(({ sheetName, headerRow, rows }) => {
+    const worksheet = XLSX.utils.json_to_sheet(rows, { header: headerRow });
+    XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
+  });
+  XLSX.writeFile(workbook, 'ZafiroMenu-actual.xlsx');
+}
 
 export async function compareCurrentDraftsWithExcelFile(
   drafts: AdminMenuDraftItem[],
@@ -492,7 +533,7 @@ function setHeaderValue(
   row: Record<string, unknown>,
   headerKeyMap: Map<string, string>,
   normalizedHeader: string,
-  value: string,
+  value: string | number,
 ) {
   const actualHeader = headerKeyMap.get(normalizedHeader);
 

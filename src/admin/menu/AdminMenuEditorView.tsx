@@ -15,6 +15,7 @@ import {
   buildExcelCsv,
 } from './adminMenu.catalogApply';
 import {
+  downloadCurrentMenuExcel,
   generateDerivedExcelFromCurrentDrafts,
   prepareExcelImportAgainstCurrentDrafts,
   compareCurrentDraftsWithExcelFile,
@@ -75,6 +76,7 @@ export function AdminMenuEditorView() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+  const [isDownloadingMenuExcel, setIsDownloadingMenuExcel] = useState(false);
   const [snapshotHistory, setSnapshotHistory] = useState<AdminMenuSnapshotHistoryEntry[]>([]);
   const [applyHistory, setApplyHistory] = useState<AdminMenuApplyHistoryEntry[]>([]);
   const [excelSyncReport, setExcelSyncReport] = useState<AdminMenuExcelSyncReport | null>(null);
@@ -595,6 +597,23 @@ export function AdminMenuEditorView() {
           ? `No fue posible guardar en Supabase: ${saveError.message}`
           : 'No fue posible guardar en Supabase.',
       );
+    }
+  };
+
+  const handleDownloadCurrentMenuExcel = async () => {
+    setIsDownloadingMenuExcel(true);
+    setExportFeedback(null);
+    try {
+      await downloadCurrentMenuExcel(items);
+      setExportFeedback('Se descargó ZafiroMenu-actual.xlsx con el catálogo guardado.');
+    } catch (downloadError) {
+      setExportFeedback(
+        downloadError instanceof Error
+          ? `No se pudo descargar el menú: ${downloadError.message}`
+          : 'No se pudo descargar el menú.',
+      );
+    } finally {
+      setIsDownloadingMenuExcel(false);
     }
   };
 
@@ -1143,6 +1162,14 @@ export function AdminMenuEditorView() {
                       importa un Excel actualizado para decidir si Supabase debe sincronizarse.
                     </p>
                     <div className="mt-4 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={handleDownloadCurrentMenuExcel}
+                        disabled={!catalogCollection || isDownloadingMenuExcel}
+                        className="interactive-button rounded-full border border-cyanGlow/20 bg-cyanGlow/10 px-4 py-2 text-[0.68rem] font-semibold uppercase tracking-[0.2em] text-cyanGlow disabled:opacity-50"
+                      >
+                        {isDownloadingMenuExcel ? 'Preparando descarga…' : 'Descargar menú actual'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => handleOpenBaseExcel('compare')}
