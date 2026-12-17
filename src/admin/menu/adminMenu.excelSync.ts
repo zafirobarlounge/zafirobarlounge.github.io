@@ -1,13 +1,16 @@
 import * as XLSX from 'xlsx';
 import menuExcelTemplateUrl from '../../../data/ZafiroMenu.xlsx?url';
+import { buildMenuSourceKey } from '../../shared/menu/menuSourceKey';
 import type { MenuDataCollection, MenuDataItem } from '../../shared/menu/menu.types';
 import {
   buildAdminMenuDrafts,
   buildAdminMenuReadableChanges,
   getAdminMenuCategory,
+  getAdminMenuCategorySheet,
   getAdminMenuFieldLabel,
   getAdminMenuSubgroup,
   hasAdminMenuDraftChanges,
+  mapMenuItemToDraft,
   parseDraftPrice,
   serializeAdminMenuDraft,
   validateAdminMenuDraft,
@@ -88,29 +91,36 @@ export async function downloadCurrentMenuExcel(items: MenuDataItem[]) {
     throw new Error('La plantilla del menú no contiene encabezados.');
   }
 
-  const sheetsByName = new Map(sheets.map(({ sheetName, headerRow }) => [
-    sheetName.toLowerCase(),
-    { sheetName, headerRow, rows: [] as Record<string, unknown>[] },
-  ]));
+  const sheetsByCategory = new Map<string, {
+    sheetName: string;
+    headerRow: string[];
+    rows: Record<string, unknown>[];
+  }>();
 
   buildAdminMenuDrafts(items).forEach((draft) => {
-    const sheetName = draft.hojaOrigen || firstSheet.sheetName;
-    const sheetKey = sheetName.toLowerCase();
-    const sheet = sheetsByName.get(sheetKey) ?? { sheetName, headerRow: firstSheet.headerRow, rows: [] };
+    const category = getAdminMenuCategory(draft);
+    const sheetName = getAdminMenuCategorySheet(category).slice(0, 31);
+    const templateHeaders = sheets.find((sheet) => sheet.sheetName.toLowerCase() === sheetName.toLowerCase())?.headerRow
+      ?? firstSheet.headerRow;
+    const sheet = sheetsByCategory.get(category) ?? { sheetName, headerRow: [...templateHeaders, 'SourceKey'], rows: [] };
     const headerKeys = buildHeaderKeyMap(sheet.headerRow);
     const row = applyDraftToRawRow({}, draft, headerKeys);
     setHeaderValue(row, headerKeys, 'no', draft.id);
+    setHeaderValue(row, headerKeys, 'sourcekey', draft.original.sourceKey ?? buildMenuSourceKey(draft.original));
     setHeaderValue(row, headerKeys, 'ingredientes', draft.original.ingredientes);
     setHeaderValue(row, headerKeys, 'preparacion', draft.original.preparacion);
     setHeaderValue(row, headerKeys, 'emplatado', draft.original.emplatado);
     sheet.rows.push(row);
-    sheetsByName.set(sheetKey, sheet);
+    sheetsByCategory.set(category, sheet);
   });
 
   const workbook = XLSX.utils.book_new();
-  sheetsByName.forEach(({ sheetName, headerRow, rows }) => {
+  if (!sheetsByCategory.size) {
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([[...firstSheet.headerRow, 'SourceKey']]), firstSheet.sheetName);
+  }
+  sheetsByCategory.forEach(({ sheetName, headerRow, rows }) => {
     const worksheet = XLSX.utils.json_to_sheet(rows, { header: headerRow });
-    XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
+    XLSX.utils.book_append_sheet(workbook, worksheet, sheetName, true);
   });
   XLSX.writeFile(workbook, 'ZafiroMenu-actual.xlsx');
 }
@@ -122,7 +132,7 @@ export async function compareCurrentDraftsWithExcelFile(
   const parsedFile = await parseWorkbookFile(excelFile);
   const currentCollection = buildCollectionFromDrafts(drafts);
 
-  return buildExcelSyncReportFromCollections(currentCollection, parsedFile.context.collection, {
+  return buildExcelSyncReportFromCollections(currentCollection, alignWorkbookCollection(parsedFile.context.collection, drafts), {
     appCatalogUpdatedAt: currentCollection.updatedAt,
     baseExcelModifiedAt: parsedFile.modifiedAt,
     baseExcelPath: parsedFile.fileName === 'ZafiroMenu.xlsx' ? 'data/ZafiroMenu.xlsx' : parsedFile.fileName,
@@ -139,7 +149,7 @@ export async function generateDerivedExcelFromCurrentDrafts(
 ): Promise<AdminMenuExcelSyncResult> {
   const parsedFile = await parseWorkbookFile(excelFile);
   const currentCollection = buildCollectionFromDrafts(drafts);
-  const report = buildExcelSyncReportFromCollections(currentCollection, parsedFile.context.collection, {
+  const report = buildExcelSyncReportFromCollections(currentCollection, alignWorkbookCollection(parsedFile.context.collection, drafts), {
     appCatalogUpdatedAt: currentCollection.updatedAt,
     baseExcelModifiedAt: parsedFile.modifiedAt,
     baseExcelPath: parsedFile.fileName === 'ZafiroMenu.xlsx' ? 'data/ZafiroMenu.xlsx' : parsedFile.fileName,
@@ -172,7 +182,13 @@ export async function prepareExcelImportAgainstCurrentDrafts(
 ): Promise<AdminMenuExcelImportPreview> {
   const parsedFile = await parseWorkbookFile(excelFile);
   const currentCollection = buildCollectionFromDrafts(currentDrafts);
-  const report = buildExcelSyncReportFromCollections(parsedFile.context.collection, currentCollection, {
+  const { importedDrafts, newItems } = buildPreparedImportDrafts(currentDrafts, parsedFile.context.sheets);
+  const importBaseline = {
+    ...currentCollection,
+    count: currentCollection.count + newItems.length,
+    items: [...currentCollection.items, ...newItems],
+  };
+  const report = buildExcelSyncReportFromCollections(buildCollectionFromDrafts(importedDrafts), importBaseline, {
     appCatalogUpdatedAt: currentCollection.updatedAt,
     baseExcelModifiedAt: parsedFile.modifiedAt,
     baseExcelPath: parsedFile.fileName,
@@ -181,7 +197,7 @@ export async function prepareExcelImportAgainstCurrentDrafts(
     mode: 'import_review',
     referenceLabel: 'Supabase actual',
   });
-  const changedDrafts = buildPreparedImportDrafts(currentDrafts, parsedFile.context.collection.items);
+  const changedDrafts = importedDrafts.filter(hasAdminMenuDraftChanges);
   const changedReadableChanges = buildAdminMenuReadableChanges(changedDrafts);
   const invalidDrafts = changedDrafts.filter((draft) => !validateAdminMenuDraft(draft).isValid).length;
   const applicable = changedDrafts.length > 0 && invalidDrafts === 0 && report.status !== 'desynced';
@@ -192,6 +208,7 @@ export async function prepareExcelImportAgainstCurrentDrafts(
     changedDrafts,
     changedReadableChanges,
     fileName: parsedFile.fileName,
+    newItems: newItems.length,
     report,
     totalChangedItems: changedDrafts.length,
   };
@@ -204,8 +221,8 @@ export function buildExcelSyncReportFromCollections(
 ): AdminMenuExcelSyncReport {
   const currentDrafts = buildAdminMenuDrafts(currentCollection.items);
   const referenceDrafts = buildAdminMenuDrafts(referenceCollection.items);
-  const currentDraftMap = new Map(currentDrafts.map((draft) => [buildMatchKeyFromDraft(draft), draft]));
-  const referenceDraftMap = new Map(referenceDrafts.map((draft) => [buildMatchKeyFromDraft(draft), draft]));
+  const currentDraftMap = new Map(currentDrafts.map((draft) => [buildReportKey(draft.original), draft]));
+  const referenceDraftMap = new Map(referenceDrafts.map((draft) => [buildReportKey(draft.original), draft]));
   const allMatchKeys = Array.from(new Set([...currentDraftMap.keys(), ...referenceDraftMap.keys()])).sort((left, right) =>
     left.localeCompare(right, 'es-CO'),
   );
@@ -325,36 +342,86 @@ export function buildExcelSyncReportFromCollections(
   };
 }
 
-function buildPreparedImportDrafts(currentDrafts: AdminMenuDraftItem[], importedItems: MenuDataItem[]) {
-  const importedDraftMap = new Map(
-    buildAdminMenuDrafts(importedItems).map((draft) => [buildMatchKeyFromDraft(draft), draft]),
-  );
+function buildPreparedImportDrafts(currentDrafts: AdminMenuDraftItem[], sheets: ParsedWorkbookSheet[]) {
+  const occupiedIds = new Set(currentDrafts.map((draft) => draft.id));
+  const matchedDrafts = new Set<string>();
+  const newItems: MenuDataItem[] = [];
+  const importedDrafts = sheets.flatMap(({ sheetName, headerRow, rows }) => {
+    const headerKeys = buildHeaderKeyMap(headerRow);
+    return rows.flatMap(({ mappedItem: item, rawRow }) => {
+      if (!item) return [];
 
-  return currentDrafts
-    .map((draft) => {
-      const importedDraft = importedDraftMap.get(buildMatchKeyFromDraft(draft));
-
-      if (!importedDraft) {
-        return null;
+      const label = `«${item.name}» en «${sheetName}»`;
+      const idText = normalizeText(rawRow[headerKeys.get('no') ?? '']);
+      if (!/^\d+$/.test(idText) || !Number.isInteger(item.id) || item.id < 1 || item.id > 2147483647) {
+        throw new Error(`${label} debe tener un número entero válido en No.`);
       }
 
-      const nextDraft: AdminMenuDraftItem = {
-        ...draft,
-        name: importedDraft.name,
-        description: importedDraft.description,
-        precioVenta: importedDraft.precioVenta,
-        tipo: importedDraft.tipo,
-        subgrupo: importedDraft.subgrupo,
-        visible: importedDraft.visible,
-        disponible: importedDraft.disponible,
-        destacado: importedDraft.destacado,
-        orden: importedDraft.orden,
-        imagen: importedDraft.imagen,
-      };
+      const current = item.sourceKey || !headerKeys.has('sourcekey')
+        ? findWorkbookDraft(item, currentDrafts, true)
+        : undefined;
 
-      return hasAdminMenuDraftChanges(nextDraft) ? nextDraft : null;
-    })
-    .filter((draft): draft is AdminMenuDraftItem => draft !== null);
+      if (current) {
+        if (matchedDrafts.has(current.draftKey) || item.id !== current.id) {
+          throw new Error(`${label} está duplicado o tiene un No distinto al del catálogo.`);
+        }
+        matchedDrafts.add(current.draftKey);
+        const draft = mapMenuItemToDraft({
+          ...item,
+          id: current.id,
+          slug: current.slug,
+          hojaOrigen: current.hojaOrigen,
+        }, current.draftKey);
+        return [{ ...draft, original: current.original }];
+      }
+
+      if (item.sourceKey || occupiedIds.has(item.id)) {
+        throw new Error(`No se pudo identificar ${label} (No ${item.id}). Usa su SourceKey original o, si es un alta, asigna un No disponible.`);
+      }
+
+      occupiedIds.add(item.id);
+      const product = { ...item, hojaOrigen: getAdminMenuCategorySheet(item.tipo) };
+      const original = {
+        ...product,
+        name: '',
+        description: '',
+        tipo: '',
+        subgrupo: '',
+        precioVenta: null,
+        imagen: '',
+        visible: false,
+        disponible: false,
+        destacado: false,
+        orden: 0,
+      };
+      newItems.push(original);
+      return [{ ...mapMenuItemToDraft(product), original }];
+    });
+  });
+
+  return { importedDrafts, newItems };
+}
+
+function alignWorkbookCollection(collection: MenuDataCollection, drafts: AdminMenuDraftItem[]): MenuDataCollection {
+  const items = collection.items.map((item) => {
+    const draft = findWorkbookDraft(item, drafts);
+    return draft ? { ...item, sourceKey: draft.original.sourceKey, hojaOrigen: draft.hojaOrigen, id: draft.id } : item;
+  });
+  return { ...collection, items };
+}
+
+function findWorkbookDraft(item: MenuDataItem, drafts: AdminMenuDraftItem[], allowLegacyMove = false) {
+  if (item.sourceKey) {
+    return drafts.find((draft) => item.sourceKey === (draft.original.sourceKey ?? buildMenuSourceKey(draft.original)));
+  }
+
+  const matches = drafts.filter((draft) => draft.id === item.id);
+  const sameSheet = matches.filter((draft) => normalizeText(draft.hojaOrigen).toLowerCase() === item.hojaOrigen.toLowerCase());
+  if (sameSheet.length === 1) {
+    return sameSheet[0];
+  }
+
+  return allowLegacyMove && matches.length === 1 ? matches[0] : undefined;
 }
 
 function buildCollectionFromDrafts(drafts: AdminMenuDraftItem[]): MenuDataCollection {
@@ -363,6 +430,7 @@ function buildCollectionFromDrafts(drafts: AdminMenuDraftItem[]): MenuDataCollec
 
     return {
       ...draft.original,
+      hojaOrigen: serialized.hojaOrigen,
       name: serialized.name,
       description: serialized.description,
       tipo: serialized.tipo,
@@ -385,7 +453,6 @@ function buildCollectionFromDrafts(drafts: AdminMenuDraftItem[]): MenuDataCollec
 
 function buildDerivedWorkbook(context: ParsedWorkbookContext, drafts: AdminMenuDraftItem[]) {
   const workbook = XLSX.read(XLSX.write(context.workbook, { bookType: 'xlsx', type: 'array' }), { type: 'array' });
-  const currentDraftMap = new Map(drafts.map((draft) => [buildMatchKeyFromDraft(draft), draft]));
 
   context.sheets.forEach((sheetContext) => {
     const headerKeyMap = buildHeaderKeyMap(sheetContext.headerRow);
@@ -394,7 +461,7 @@ function buildDerivedWorkbook(context: ParsedWorkbookContext, drafts: AdminMenuD
         return row.rawRow;
       }
 
-      const currentDraft = currentDraftMap.get(buildMatchKeyFromMenuItem(row.mappedItem));
+      const currentDraft = findWorkbookDraft(row.mappedItem, drafts);
 
       if (!currentDraft) {
         return row.rawRow;
@@ -558,12 +625,10 @@ function buildSafeTimestamp(value: string) {
   return value.replace(/[:.]/g, '-');
 }
 
-function buildMatchKeyFromDraft(draft: AdminMenuDraftItem) {
-  return `${normalizeText(draft.hojaOrigen).toLowerCase()}::${String(draft.id).trim()}`;
-}
-
-function buildMatchKeyFromMenuItem(item: MenuDataItem) {
-  return `${normalizeText(item.hojaOrigen).toLowerCase()}::${String(item.id).trim()}`;
+function buildReportKey(item: MenuDataItem) {
+  return item.sourceKey
+    ? `source:${item.sourceKey}`
+    : `legacy:${normalizeText(item.hojaOrigen).toLowerCase()}::${item.id}`;
 }
 
 function normalizeHeader(header = '') {
@@ -680,6 +745,7 @@ function mapWorkbookRow(rawRow: Record<string, unknown>, index: number, sheetNam
 
   return {
     id: numericId,
+    sourceKey: normalizeText(row['sourcekey']) || undefined,
     orden,
     slug: toSlug(name),
     name,

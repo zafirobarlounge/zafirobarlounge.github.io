@@ -28,6 +28,7 @@ import {
   buildCategoryOptions,
   buildSubgroupOptions,
   getAdminMenuCategory,
+  getAdminMenuCategorySheet,
   getAdminMenuChangedFields,
   getAdminMenuSubgroup,
   hasAdminMenuDraftChanges,
@@ -77,6 +78,7 @@ export function AdminMenuEditorView() {
   const [error, setError] = useState<string | null>(null);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
   const [isDownloadingMenuExcel, setIsDownloadingMenuExcel] = useState(false);
+  const [isApprovingExcelImport, setIsApprovingExcelImport] = useState(false);
   const [snapshotHistory, setSnapshotHistory] = useState<AdminMenuSnapshotHistoryEntry[]>([]);
   const [applyHistory, setApplyHistory] = useState<AdminMenuApplyHistoryEntry[]>([]);
   const [excelSyncReport, setExcelSyncReport] = useState<AdminMenuExcelSyncReport | null>(null);
@@ -320,7 +322,7 @@ export function AdminMenuEditorView() {
         name: nextName,
         tipo: humanizeAdminLabel(fallbackCategory),
         subgrupo: fallbackSubgroup,
-        hojaOrigen: fallbackSubgroup,
+        hojaOrigen: getAdminMenuCategorySheet(fallbackCategory),
         visible: true,
         disponible: true,
       },
@@ -604,7 +606,8 @@ export function AdminMenuEditorView() {
     setIsDownloadingMenuExcel(true);
     setExportFeedback(null);
     try {
-      await downloadCurrentMenuExcel(items);
+      const collection = await loadMenuData({ audience: 'admin', fallbackToJson: false });
+      await downloadCurrentMenuExcel(collection.items);
       setExportFeedback('Se descargó ZafiroMenu-actual.xlsx con el catálogo guardado.');
     } catch (downloadError) {
       setExportFeedback(
@@ -717,7 +720,8 @@ export function AdminMenuEditorView() {
     }
 
     try {
-      const preview = await prepareExcelImportAgainstCurrentDrafts(drafts, file);
+      const collection = await loadMenuData({ audience: 'admin', fallbackToJson: false });
+      const preview = await prepareExcelImportAgainstCurrentDrafts(buildAdminMenuDrafts(collection.items), file);
       const statusLabel =
         preview.report.status === 'synced'
           ? 'Sincronizado'
@@ -729,7 +733,7 @@ export function AdminMenuEditorView() {
       setExcelSyncReport(preview.report);
       setActiveSection('changes');
       setExportFeedback(
-        `${statusLabel}. El archivo ${file.name} trae ${preview.totalChangedItems} item${preview.totalChangedItems === 1 ? '' : 's'} editado${preview.totalChangedItems === 1 ? '' : 's'} para revisar antes de sincronizar.`,
+        `${statusLabel}. Productos por revisar: ${preview.totalChangedItems}. Nuevos: ${preview.newItems}.`,
       );
       registerExcelOperation({
         createdAt: preview.report.generatedAt,
@@ -742,6 +746,8 @@ export function AdminMenuEditorView() {
         summary: `Excel importado ${file.name} listo para revision antes de sincronizar.`,
       });
     } catch (importError) {
+      setExcelImportPreview(null);
+      setExcelSyncReport(null);
       setExportFeedback(
         importError instanceof Error
           ? `No fue posible leer el Excel importado: ${importError.message}`
@@ -751,7 +757,7 @@ export function AdminMenuEditorView() {
   };
 
   const handleApproveExcelImport = async () => {
-    if (!excelImportPreview) {
+    if (!excelImportPreview || isApprovingExcelImport) {
       return;
     }
 
@@ -769,7 +775,23 @@ export function AdminMenuEditorView() {
       return;
     }
 
+    setIsApprovingExcelImport(true);
     try {
+      const latest = await loadMenuData({ audience: 'admin', fallbackToJson: false });
+      const currentByKey = new Map(latest.items.map((item) => [item.sourceKey, item]));
+      const occupiedIds = new Set(latest.items.map((item) => item.id));
+      const stalePreview = excelImportPreview.changedDrafts.some(({ original, id }) => {
+        if (!original.sourceKey) return occupiedIds.has(id);
+        const current = currentByKey.get(original.sourceKey);
+        return !current || current.updatedAt !== original.updatedAt;
+      });
+      if (stalePreview) {
+        setExcelImportPreview(null);
+        setExcelSyncReport(null);
+        setExportFeedback('El catálogo cambió después de la revisión. Vuelve a importar el archivo para revisar los cambios actuales.');
+        return;
+      }
+
       const result = await saveAdminMenuDraftsToSupabase(excelImportPreview.changedDrafts, {
         actorLabel: user?.email ?? 'excel-sync-admin',
         changeSource: 'excel_import',
@@ -813,6 +835,8 @@ export function AdminMenuEditorView() {
           ? `No fue posible sincronizar el Excel hacia Supabase: ${saveError.message}`
           : 'No fue posible sincronizar el Excel hacia Supabase.',
       );
+    } finally {
+      setIsApprovingExcelImport(false);
     }
   };
 
@@ -1318,14 +1342,15 @@ export function AdminMenuEditorView() {
                     Revision antes de sincronizar Supabase
                   </h2>
                   <p className="mt-3 text-sm leading-7 text-mist">
-                    Cuando importas un Excel, el sistema no sobrescribe nada de inmediato. Primero arma el diff contra Supabase,
-                    valida el payload y solo despues te deja aprobar la sincronizacion.
+                    Revisa las ediciones y altas antes de sincronizar. Conserva la columna SourceKey de los productos existentes.
+                    Para agregar un producto, deja SourceKey vacío y asigna un número nuevo en No.
                   </p>
                 </div>
 
                 <div className="grid gap-3 text-sm text-mist sm:grid-cols-2 xl:min-w-[24rem]">
                   <InlineMetric label="Archivo preparado" value={excelImportPreview?.fileName ?? 'Ninguno'} />
                   <InlineMetric label="Items importados" value={String(excelImportPreview?.totalChangedItems ?? 0)} />
+                  <InlineMetric label="Productos nuevos" value={String(excelImportPreview?.newItems ?? 0)} />
                   <InlineMetric label="Bloqueados" value={String(excelImportPreview?.blockedItems ?? 0)} />
                   <InlineMetric label="Aplicable" value={excelImportPreview?.applicable ? 'Si' : 'No'} />
                 </div>
@@ -1361,14 +1386,14 @@ export function AdminMenuEditorView() {
                     <button
                       type="button"
                       onClick={handleApproveExcelImport}
-                      disabled={!excelImportPreview?.applicable}
+                      disabled={!excelImportPreview?.applicable || isApprovingExcelImport}
                       className={`interactive-button rounded-full px-4 py-2 text-[0.68rem] font-semibold uppercase tracking-[0.2em] ${
                         excelImportPreview?.applicable
                           ? 'border border-emerald-300/20 bg-emerald-300/10 text-emerald-200'
                           : 'cursor-not-allowed border border-white/10 bg-white/[0.03] text-mist/70'
                       }`}
                     >
-                      Aprobar y sincronizar Supabase
+                      {isApprovingExcelImport ? 'Sincronizando…' : 'Aprobar y sincronizar Supabase'}
                     </button>
                   </div>
                 </div>
@@ -1504,7 +1529,9 @@ export function AdminMenuEditorView() {
                           ))
                         ) : (
                           <div className="rounded-xl border border-white/10 bg-obsidian/45 p-3 text-sm text-mist">
-                            Este item no tiene diff de campos, pero si una inconsistencia estructural frente al Excel base.
+                            {excelSyncReport?.mode === 'import_review'
+                              ? 'Falta la fila de este producto en el Excel importado.'
+                              : 'Este producto solo existe en uno de los catálogos comparados.'}
                           </div>
                         )}
                       </div>
@@ -1981,7 +2008,9 @@ export function AdminMenuEditorView() {
                           ))
                         ) : (
                           <div className="rounded-xl border border-white/10 bg-obsidian/45 p-3 text-sm text-mist">
-                            Este item no tiene diff de campos, pero si una inconsistencia estructural frente al Excel base.
+                            {excelSyncReport?.mode === 'import_review'
+                              ? 'Falta la fila de este producto en el Excel importado.'
+                              : 'Este producto solo existe en uno de los catálogos comparados.'}
                           </div>
                         )}
                       </div>
