@@ -66,7 +66,14 @@ export function updateAdminMenuDraftField<K extends keyof AdminMenuDraftItem>(
   return {
     ...item,
     [field]: value,
+    ...(field === 'tipo' && !item.original.name
+      ? { hojaOrigen: getAdminMenuCategorySheet(String(value)) }
+      : {}),
   };
+}
+
+export function getAdminMenuCategorySheet(tipo: string) {
+  return humanizeAdminLabel(normalizeMenuCategory(tipo));
 }
 
 export function getAdminMenuDraftImageSrc(item: AdminMenuDraftItem) {

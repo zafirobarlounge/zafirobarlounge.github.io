@@ -247,6 +247,7 @@ export interface AdminMenuExcelImportPreview {
   changedDrafts: AdminMenuDraftItem[];
   changedReadableChanges: AdminMenuReadableChange[];
   fileName: string;
+  newItems: number;
   report: AdminMenuExcelSyncReport;
   totalChangedItems: number;
 }
