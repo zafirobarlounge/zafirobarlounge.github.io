@@ -292,8 +292,8 @@ export function AdminPosView() {
   const shouldFocusCashierPaymentPanelRef = useRef(false);
   const shouldFocusFloorWorkspacePanelRef = useRef(false);
   const posStateRef = useRef<PosState | null>(null);
-  const [tableContext, setTableContext] = useState<PosTableContext | null>(null);
   const tableContextRef = useRef<PosTableContext | null>(null);
+  const pendingTableContextRef = useRef<Promise<PosTableContext> | null>(null);
   const tableContextRequestRef = useRef(0);
   const [tableContextRevision, setTableContextRevision] = useState(0);
   const [isSavingLineItem, setIsSavingLineItem] = useState(false);
@@ -316,7 +316,7 @@ export function AdminPosView() {
   const invalidateTableContext = () => {
     tableContextRequestRef.current += 1;
     tableContextRef.current = null;
-    setTableContext(null);
+    pendingTableContextRef.current = null;
     setTableContextRevision((revision) => revision + 1);
   };
 
@@ -348,7 +348,6 @@ export function AdminPosView() {
       invalidateTableContext();
     } else if (next !== current) {
       tableContextRef.current = next;
-      setTableContext(next);
     }
   };
 
@@ -613,7 +612,6 @@ export function AdminPosView() {
               if (nextContext && nextContext.tableId === selectedTableIdRef.current && isPosTableContextValid(nextContext, currentContext.tableId) &&
                 nextContext.order?.id === currentContext.order?.id) {
                 tableContextRef.current = nextContext;
-                setTableContext(nextContext);
               } else {
                 invalidateTableContext();
               }
@@ -753,20 +751,26 @@ export function AdminPosView() {
   useEffect(() => {
     const requestId = ++tableContextRequestRef.current;
     tableContextRef.current = null;
-    setTableContext(null);
+    pendingTableContextRef.current = null;
     const tableId = selectedTableId;
     if (!tableId || selectedTable?.id !== tableId || activeTab !== 'floor' || savingLineItemRef.current) return;
-    void loadPosTableContextFromSupabase(tableId).then((context) => {
+    const request = loadPosTableContextFromSupabase(tableId);
+    pendingTableContextRef.current = request;
+    void request.then((context) => {
       if (tableContextRequestRef.current !== requestId || selectedTableIdRef.current !== tableId ||
         !isPosTableContextValid(context, tableId)) return;
       tableContextRef.current = context;
-      setTableContext(context);
     }).catch((error: unknown) => {
-      if (tableContextRequestRef.current === requestId) {
+      if (tableContextRequestRef.current === requestId && !savingLineItemRef.current) {
         setErrorMessage(error instanceof Error ? error.message : 'No fue posible cargar la mesa.');
       }
+    }).finally(() => {
+      if (pendingTableContextRef.current === request) pendingTableContextRef.current = null;
     });
-    return () => { tableContextRequestRef.current += 1; };
+    return () => {
+      tableContextRequestRef.current += 1;
+      if (pendingTableContextRef.current === request) pendingTableContextRef.current = null;
+    };
   }, [selectedTableId, selectedTable?.id, activeTab, isTableSheetOpen, tableContextRevision]);
   const filteredProducts = useMemo(() => {
     const term = deferredProductSearch.trim().toLowerCase();
@@ -807,6 +811,15 @@ export function AdminPosView() {
       : addItemMode === 'extra'
       ? Boolean(selectedTable && customItemNameValue && isLineQuantityValid && isCustomItemUnitPriceValid && !replaceTargetItemId)
       : Boolean(selectedProduct && isLineQuantityValid);
+  const hasSelectedTable = Boolean(selectedTableId && selectedTable?.id === selectedTableId);
+  const lineItemButtonDisabled = !canSubmitLineItem || !hasSelectedTable || isSavingLineItem;
+  const lineItemButtonLabel = isSavingLineItem
+    ? 'Guardando...'
+    : !hasSelectedTable
+      ? 'Mesa no lista'
+      : replaceTargetItemId
+        ? 'Aplicar reemplazo'
+        : addItemMode === 'extra' ? 'Agregar extra' : 'Agregar a la mesa';
   const parsedEditingQuantity = parseOptionalNumber(editingQuantity);
   const isEditingQuantityValid = parsedEditingQuantity != null && parsedEditingQuantity > 0;
   const parsedCapacity = createTableForm.capacity ?? null;
@@ -1599,22 +1612,13 @@ export function AdminPosView() {
   };
 
   const handleAddOrReplaceItem = async () => {
-    const context = tableContextRef.current;
     if (savingLineItemRef.current) return;
     const tableId = selectedTableIdRef.current;
-    if (!tableId || selectedTable?.id !== tableId || !context || !isPosTableContextValid(context, tableId)) {
-      invalidateTableContext();
-      return;
-    }
+    if (!tableId || selectedTable?.id !== tableId) return;
     savingLineItemRef.current = true;
     setIsSavingLineItem(true);
     tableContextEventsRef.current = [];
     try {
-      if (!selectedTable) {
-        setErrorMessage('Selecciona una mesa antes de continuar.');
-        return;
-      }
-
       if (!isLineQuantityValid || parsedLineQuantity == null) {
         setErrorMessage('La cantidad debe ser mayor que cero.');
         return;
@@ -1730,12 +1734,25 @@ export function AdminPosView() {
 
       await executeAction(
         `Producto agregado a ${selectedTable.code}`,
-        async () => addItemsToTableInSupabase(selectedTable.id, [payload], actor, context),
+        async () => {
+          const cachedContext = tableContextRef.current;
+          if (cachedContext && isPosTableContextValid(cachedContext, tableId)) {
+            return addItemsToTableInSupabase(tableId, [payload], actor, cachedContext);
+          }
+
+          const requestId = tableContextRequestRef.current;
+          const context = await (pendingTableContextRef.current ?? loadPosTableContextFromSupabase(tableId));
+          if (selectedTableIdRef.current !== tableId || tableContextRequestRef.current !== requestId ||
+            !isPosTableContextValid(context, tableId)) {
+            throw new Error('La mesa cambió mientras se cargaba.');
+          }
+          tableContextRef.current = context;
+          return addItemsToTableInSupabase(tableId, [payload], actor, context);
+        },
         {
           skipBusy: true,
           showToast: true,
           onSuccess: (createdItems) => {
-            if (tableContextRef.current === context) setTableContext({ ...context });
             pendingOrderItemFocusRef.current = createdItems[0]?.id ?? null;
             setPosState((current) =>
               current
@@ -2181,12 +2198,12 @@ export function AdminPosView() {
             <button
                 type="button"
                 onClick={() => void handleAddOrReplaceItem()}
-                disabled={!canSubmitLineItem || !selectedTableId || !tableContext || !isPosTableContextValid(tableContext, selectedTableId) || isSavingLineItem}
+                disabled={lineItemButtonDisabled}
                 aria-busy={isSavingLineItem}
                 className={`${addToTableButtonClassName} mt-4`}
               >
                 {isSavingLineItem ? <span aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none" /> : null}
-                <span>{isSavingLineItem ? 'Guardando...' : !selectedTableId || !tableContext || !isPosTableContextValid(tableContext, selectedTableId) ? 'Mesa no lista' : replaceTargetItemId ? 'Aplicar reemplazo' : addItemMode === 'extra' ? 'Agregar extra' : 'Agregar a la mesa'}</span>
+                <span>{lineItemButtonLabel}</span>
             </button>
           </div>
 
@@ -2751,12 +2768,12 @@ export function AdminPosView() {
                     <button
                       type="button"
                       onClick={() => void handleAddOrReplaceItem()}
-                      disabled={!canSubmitLineItem || !selectedTableId || !tableContext || !isPosTableContextValid(tableContext, selectedTableId) || isSavingLineItem}
+                      disabled={lineItemButtonDisabled}
                       aria-busy={isSavingLineItem}
                       className={`${addToTableButtonClassName} mt-4`}
                     >
                       {isSavingLineItem ? <span aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none" /> : null}
-                      <span>{isSavingLineItem ? 'Guardando...' : !selectedTableId || !tableContext || !isPosTableContextValid(tableContext, selectedTableId) ? 'Mesa no lista' : replaceTargetItemId ? 'Aplicar reemplazo' : addItemMode === 'extra' ? 'Agregar extra' : 'Agregar a la mesa'}</span>
+                      <span>{lineItemButtonLabel}</span>
                     </button>
                   </div>
 
