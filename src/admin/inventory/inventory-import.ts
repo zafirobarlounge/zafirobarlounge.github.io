@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { inventoryMenuRecipeStatusLabels, type InventoryMenuProduct, type InventoryMenuRecipeRow } from './inventory.domain';
 
 export type ImportUnit = 'unit' | 'gram' | 'milliliter';
 export type ImportArea = string;
@@ -78,6 +79,7 @@ const text = (value: unknown) => value == null ? '' : String(value).trim();
 const key = (value: unknown) => text(value).toUpperCase();
 
 const configurationMarker = 'ZafiroInventarioConfiguracion';
+const profitabilitySheetName = 'RentabilidadMenu';
 
 function activeState(row: Record<string, unknown>, prefix: string, errors: string[]) {
   // Preserve the payload of older files for fingerprint-based retries.
@@ -112,6 +114,13 @@ function rows(workbook: XLSX.WorkBook, sheetName: keyof typeof inventoryImportHe
 
 export function parseInventoryWorkbook(input: ArrayBuffer | Uint8Array): ParsedInventoryImport {
   const workbook = XLSX.read(input, { type: input instanceof ArrayBuffer ? 'array' : 'buffer', cellDates: false });
+  if (workbook.SheetNames.length === 1 && workbook.SheetNames[0] === profitabilitySheetName) {
+    return {
+      payload: { articles: [], presentations: [], menu_consumption: [] },
+      warnings: [],
+      errors: ['RentabilidadMenu es un informe. Selecciona un Excel de configuración para importar.'],
+    };
+  }
   const errors: string[] = [];
   const configurationOnly = workbook.Workbook?.Names?.some((entry) => entry.Name === configurationMarker);
   const notes = (value: unknown) => configurationOnly ? String(value ?? '') : text(value);
@@ -276,6 +285,45 @@ export function createInventoryConfigurationWorkbook(config: InventoryConfigurat
     }
   }
   return book;
+}
+
+type MenuProfitabilityRow = InventoryMenuRecipeRow & InventoryMenuProduct & { preparation_area: string };
+
+export function createInventoryExportWorkbook(
+  configuration: InventoryConfiguration | null,
+  profitability: MenuProfitabilityRow[] | null,
+) {
+  if (!configuration && !profitability) throw new Error('Selecciona al menos una opción de exportación.');
+  const workbook = configuration ? createInventoryConfigurationWorkbook(configuration) : XLSX.utils.book_new();
+  if (profitability === null) return workbook;
+
+  const headers = [
+    'Producto', 'Categoría', 'Área de preparación', 'Visible', 'Disponible', 'Estado de la receta',
+    'Estado del costo', 'Origen del costo', 'Costo vigente', 'Precio de venta', 'Utilidad bruta', 'Margen bruto (%)',
+  ];
+  const costStatusLabels = { complete: 'Completo', partial: 'Parcial', pending: 'Pendiente' };
+  const rows = profitability.map((row) => [
+    row.name, row.tipo, row.preparation_area, row.visible ? 'Sí' : 'No', row.disponible ? 'Sí' : 'No',
+    inventoryMenuRecipeStatusLabels[row.status], costStatusLabels[row.cost_status],
+    row.calculated_cost == null ? 'Desconocido' : 'Última compra real',
+    row.calculated_cost, row.price, row.gross_profit, row.estimated_margin == null ? null : row.estimated_margin / 100,
+  ]);
+  const sheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+  sheet['!cols'] = [34, 20, 24, 12, 14, 23, 20, 24, 20, 20, 40, 32].map((wch) => ({ wch }));
+  sheet['!autofilter'] = { ref: `A1:L${rows.length + 1}` };
+
+  const cop = '"COP " #,##0.00';
+  for (const [index, row] of profitability.entries()) {
+    const number = index + 2;
+    const estimate = row.cost_status === 'partial' ? '" (estimación parcial)"' : '';
+    const formats = { I: cop, J: cop, K: cop + estimate, L: '0.0%' + estimate };
+    for (const [column, format] of Object.entries(formats)) {
+      const cell = sheet[`${column}${number}`];
+      if (cell?.t === 'n') cell.z = format;
+    }
+  }
+  XLSX.utils.book_append_sheet(workbook, sheet, profitabilitySheetName);
+  return workbook;
 }
 
 export async function inventoryImportFingerprint(buffer: ArrayBuffer) {

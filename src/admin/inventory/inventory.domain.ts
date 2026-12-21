@@ -195,6 +195,12 @@ export interface InventoryRecipe {
 
 export type InventoryMenuRecipeStatus = 'missing' | 'configured' | 'partial';
 
+export const inventoryMenuRecipeStatusLabels: Record<InventoryMenuRecipeStatus, string> = {
+  missing: 'Sin receta',
+  configured: 'Configurada',
+  partial: 'Costo parcial',
+};
+
 export interface InventoryMenuProduct {
   source_key: string;
   name: string;
@@ -215,7 +221,9 @@ export interface InventoryMenuRecipeRow {
     quantity_base: number | null;
     unit: InventoryUnit;
   }>;
+  cost_status: 'complete' | 'partial' | 'pending';
   calculated_cost: number | null;
+  gross_profit: number | null;
   estimated_margin: number | null;
 }
 
@@ -230,20 +238,20 @@ export function summarizeInventoryRecipeCost(components: Array<Pick<InventoryRec
   };
 }
 
-export function buildInventoryMenuRecipeRows(
-  menuItems: Array<{ source_key: string; name: string; price: number | null }>,
+export function buildInventoryMenuRecipeRows<Product extends Pick<InventoryMenuProduct, 'source_key' | 'name' | 'price'>>(
+  menuItems: Product[],
   recipes: InventoryRecipe[],
   items: InventoryItem[],
-): InventoryMenuRecipeRow[] {
+): (Product & InventoryMenuRecipeRow)[] {
   return menuItems.map((menuItem) => {
     const components = recipes.filter((component) => component.active && component.menu_item_source_key === menuItem.source_key);
     const costSummary = summarizeInventoryRecipeCost(components);
     const status: InventoryMenuRecipeStatus = !components.length ? 'missing' : costSummary.isPartial ? 'partial' : 'configured';
     const price = menuItem.price;
+    const cost = costSummary.cost;
+    const grossProfit = price != null && cost != null ? price - cost : null;
     return {
-      source_key: menuItem.source_key,
-      name: menuItem.name,
-      price,
+      ...menuItem,
       status,
       components: components.map((component) => {
         const item = items.find((candidate) => candidate.id === component.item_id);
@@ -254,10 +262,10 @@ export function buildInventoryMenuRecipeRows(
           unit: item?.base_unit ?? 'unit',
         };
       }),
-      calculated_cost: components.length ? costSummary.cost : null,
-      estimated_margin: status === 'configured' && costSummary.cost != null && price != null && price > 0
-        ? ((price - costSummary.cost) / price) * 100
-        : null,
+      cost_status: cost == null ? 'pending' : costSummary.isPartial ? 'partial' : 'complete',
+      calculated_cost: cost,
+      gross_profit: grossProfit,
+      estimated_margin: grossProfit != null && price != null && price > 0 ? (grossProfit / price) * 100 : null,
     };
   });
 }

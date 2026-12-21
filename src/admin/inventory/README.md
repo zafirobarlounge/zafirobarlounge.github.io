@@ -23,6 +23,8 @@ Las unidades admitidas son `unidad`, `gramo` y `mililitro`. Las áreas se identi
 
 La vista previa clasifica registros nuevos, actualizados y sin cambios. En los registros actualizados muestra los valores anteriores y nuevos. Confirmar ejecuta una transacción auditada e idempotente que aplica las filas incluidas en el archivo. El archivo revisable de Zafiro está en `data/zafiro-inventory-initial.xlsx`.
 
+**Exportar inventario actual** permite descargar la configuración, el análisis `RentabilidadMenu` o ambos. El informe incluye todos los productos y calcula la rentabilidad bruta con los costos de la última compra real. Los márgenes calculados con un costo parcial se identifican como estimaciones parciales. La importación ignora esta hoja y requiere las hojas de configuración.
+
 ## Caja
 
 Caja consulta existencias, último costo real de compra y valor contable rastreado, registra conteos iniciales/correcciones compensatorias, recibe compras y revisa reportes. Al recibir, selecciona una presentación, cantidad de paquetes y costo real por paquete; también puede usar unidad base con total de línea o costo unitario. La vista previa muestra conversión, total y costo base. Puede enlazar un gasto existente por UUID. La recepción nunca genera el gasto automáticamente. El costo sugerido de la presentación solo precarga el formulario y no cambia el costo vigente hasta registrar una recepción con costo conocido.

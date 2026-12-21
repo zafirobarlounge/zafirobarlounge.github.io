@@ -5,11 +5,11 @@ import { AdminLayout } from '../AdminLayout';
 import { useModalScrollLock } from '../useModalScrollLock';
 import { useSupabaseAuth } from '../../auth/SupabaseAuthProvider';
 import {
-  buildInventoryMenuRecipeRows, filterInventoryItemsByArea, filterInventoryStockItems, formatConfiguredInventoryQuantity, formatInventoryMoneyInput, formatInventoryQuantity, getInventoryItemSearchSelection, getInventoryMessageDuration, inventoryAreaName, inventoryItemMatchesSearch, inventoryMoneyInput, inventoryMonthValue, inventoryMovementCsv, inventoryUnitLabels, movementLabels, parseInventorySubmissionLineNotes, receiptCostPreview, submissionKindLabels, summarizeInventoryRecipeCost, summarizeInventorySubmissionReceiptApplications,
-  type InventoryArea, type InventoryAreaDefinition, type InventoryCursor, type InventoryData, type InventoryItem, type InventoryMenuRecipeStatus, type InventoryReceipt, type InventoryStockAreaFilter, type InventoryStockOrder, type InventoryStockStatusFilter, type InventorySubmission, type InventorySubmissionKind, type InventorySubmissionReceiptApplication, type InventoryUnit, type InventoryUsageType, type PosInventoryArea,
+  buildInventoryMenuRecipeRows, filterInventoryItemsByArea, filterInventoryStockItems, formatConfiguredInventoryQuantity, formatInventoryMoneyInput, formatInventoryQuantity, getInventoryItemSearchSelection, getInventoryMessageDuration, inventoryAreaName, inventoryItemMatchesSearch, inventoryMenuRecipeStatusLabels, inventoryMoneyInput, inventoryMonthValue, inventoryMovementCsv, inventoryUnitLabels, movementLabels, parseInventorySubmissionLineNotes, receiptCostPreview, submissionKindLabels, summarizeInventoryRecipeCost, summarizeInventorySubmissionReceiptApplications,
+  type InventoryArea, type InventoryAreaDefinition, type InventoryCursor, type InventoryData, type InventoryItem, type InventoryMenuRecipeRow, type InventoryMenuRecipeStatus, type InventoryReceipt, type InventoryStockAreaFilter, type InventoryStockOrder, type InventoryStockStatusFilter, type InventorySubmission, type InventorySubmissionKind, type InventorySubmissionReceiptApplication, type InventoryUnit, type InventoryUsageType, type PosInventoryArea,
 } from './inventory.domain';
-import { createInventoryConfigurationWorkbook, createInventoryTemplateWorkbook, inventoryImportFingerprint, parseInventoryWorkbook, type InventoryImportPayload, type ParsedInventoryImport } from './inventory-import';
-import { commitInventoryImport, downloadInventoryCsv, loadInventoryConfiguration, loadInventoryMovementExport, loadInventoryMovementsPage, loadInventoryPendingReplenishments, loadInventoryReceiptsPage, loadInventorySubmissionReceiptHistory, loadInventorySubmissionsPage, previewInventoryImport, writeInventoryWithRealtime, type InventoryImportServerPreview, type InventoryImportValue } from './inventory.repository';
+import { createInventoryExportWorkbook, createInventoryTemplateWorkbook, inventoryImportFingerprint, parseInventoryWorkbook, type InventoryImportPayload, type ParsedInventoryImport } from './inventory-import';
+import { commitInventoryImport, downloadInventoryCsv, loadInventoryConfiguration, loadInventoryMovementExport, loadInventoryMovementsPage, loadInventoryPendingReplenishments, loadInventoryReceiptsPage, loadInventorySections, loadInventorySubmissionReceiptHistory, loadInventorySubmissionsPage, previewInventoryImport, writeInventoryWithRealtime, type InventoryImportServerPreview, type InventoryImportValue } from './inventory.repository';
 import { useAdminInventoryData } from './useAdminInventoryData';
 import { derivePreparationAreaFromProductType } from '../../integrations/supabase/posOperationsRepository';
 import { InventoryStatusBadge, InventorySubmissionStage, inventoryStatusLabels } from './InventoryStatusBadge';
@@ -18,7 +18,7 @@ import { loadCash } from '../cash/cash.repository';
 import { bogotaToday, methods, origins, type CashData } from '../cash/cash.domain';
 
 type Tab = 'stock' | 'receipts' | 'requests' | 'history' | 'recipes' | 'configuration';
-type Modal = 'receive' | 'submit' | 'item' | 'presentation' | 'recipe' | 'adjust' | 'import' | 'area' | null;
+type Modal = 'receive' | 'submit' | 'item' | 'presentation' | 'recipe' | 'adjust' | 'import' | 'export' | 'area' | null;
 
 const money = (value: number) => new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 2 }).format(value);
 const dateTime = (value: string) => new Date(value).toLocaleString('es-CO', { timeZone: 'America/Bogota' });
@@ -172,6 +172,7 @@ export function AdminInventoryView() {
       {modal === 'recipe' ? <RecipeDialog key={selectedRecipeMenuKey ?? 'first'} data={data} initialMenuKey={selectedRecipeMenuKey} busy={busy} onClose={() => { setModal(null); setSelectedRecipeMenuKey(null); }} onSave={run} /> : null}
       {modal === 'adjust' && selectedItemId ? <AdjustmentDialog key={`adjust-${selectedItemId}`} data={data} itemId={selectedItemId} busy={busy} onClose={() => { setModal(null); setSelectedItemId(null); }} onSave={run} /> : null}
       {modal === 'import' ? <InventoryImportDialog onClose={() => setModal(null)} onImport={importWorkbook} areas={data.areas} /> : null}
+      {modal === 'export' && data.can_configure ? <InventoryExportDialog onClose={() => setModal(null)} /> : null}
     </AdminLayout>
   );
 }
@@ -268,12 +269,16 @@ const menuAvailabilityOptions = {
   'hidden-unavailable': { label: 'No visibles y no disponibles', visible: false, disponible: false },
 };
 
+function menuProductsWithPreparationArea(products: InventoryData['menu_items']) {
+  return products.map((product) => ({ ...product, area: derivePreparationAreaFromProductType(product.tipo) }));
+}
+
 function MenuRecipesTab({ data, onConfigure }: { data: InventoryData; onConfigure: (menuKey: string) => void }) {
   const [search,setSearch]=useState('');
   const [status,setStatus]=useState<InventoryMenuRecipeStatus|'all'>('all');
   const [availability, setAvailability] = useState<keyof typeof menuAvailabilityOptions | 'all'>('visible-available');
   const [preparationArea, setPreparationArea] = useState('all');
-  const products = useMemo(() => data.menu_items.map((item) => ({ ...item, area: derivePreparationAreaFromProductType(item.tipo) })), [data.menu_items]);
+  const products = useMemo(() => menuProductsWithPreparationArea(data.menu_items), [data.menu_items]);
   const preparationAreas = [...new Set<string>(['bar', 'kitchen', ...products.map((item) => item.area)])];
   const rows = useMemo(() => {
     const selection = availability === 'all' ? null : menuAvailabilityOptions[availability];
@@ -302,36 +307,27 @@ function MenuRecipesTab({ data, onConfigure }: { data: InventoryData; onConfigur
       </select></Field>
     </div>
     <>
-      <div className="mt-5 hidden overflow-x-auto rounded-[1.1rem] border border-white/10 md:block"><table className="w-full min-w-[68rem] text-left text-sm"><thead className="bg-white/[0.05] text-xs uppercase tracking-[0.1em] text-mist"><tr><th className="p-3">Producto</th><th className="p-3">Receta</th><th className="p-3">Ingredientes</th><th className="p-3">Costo calculado</th><th className="p-3">Precio venta</th><th className="p-3">Margen estimado</th><th className="p-3">Acción</th></tr></thead><tbody>{filtered.map((row)=><tr key={row.source_key} className="border-t border-white/8 align-top"><td className="p-3 font-semibold text-ivory">{row.name}</td><td className="p-3"><InventoryRecipeStatusBadge status={row.status}/></td><td className="max-w-xs p-3 text-mist">{inventoryRecipeIngredients(row.components)}</td><td className="p-3 text-mist">{inventoryRecipeCost(row.status,row.calculated_cost)}</td><td className="p-3 text-ivory">{row.price==null?'—':money(row.price)}</td><td className="p-3 text-mist">{row.estimated_margin==null?'—':`${new Intl.NumberFormat('es-CO',{maximumFractionDigits:1}).format(row.estimated_margin)}%`}</td><td className="p-3"><button className={ghostButton} onClick={()=>onConfigure(row.source_key)}>Configurar</button></td></tr>)}</tbody></table></div>
-      <div className="mt-5 grid gap-3 md:hidden">{filtered.map((row)=><article key={row.source_key} className={card}><div className="flex items-start justify-between gap-3"><h3 className="font-semibold text-ivory">{row.name}</h3><InventoryRecipeStatusBadge status={row.status}/></div><dl className="mt-4 grid grid-cols-2 gap-3 text-sm"><div className="col-span-2"><dt className="text-xs uppercase tracking-[0.12em] text-mist">Ingredientes</dt><dd className="mt-1 text-ivory">{inventoryRecipeIngredients(row.components)}</dd></div><div><dt className="text-xs uppercase tracking-[0.12em] text-mist">Costo</dt><dd className="mt-1 text-ivory">{inventoryRecipeCost(row.status,row.calculated_cost)}</dd></div><div><dt className="text-xs uppercase tracking-[0.12em] text-mist">Precio</dt><dd className="mt-1 text-ivory">{row.price==null?'—':money(row.price)}</dd></div><div><dt className="text-xs uppercase tracking-[0.12em] text-mist">Margen estimado</dt><dd className="mt-1 text-ivory">{row.estimated_margin==null?'—':`${new Intl.NumberFormat('es-CO',{maximumFractionDigits:1}).format(row.estimated_margin)}%`}</dd></div></dl><button className={`${ghostButton} mt-5`} onClick={()=>onConfigure(row.source_key)}>Configurar</button></article>)}</div>
+      <div className="mt-5 hidden overflow-x-auto rounded-[1.1rem] border border-white/10 md:block"><table className="w-full min-w-[68rem] text-left text-sm"><thead className="bg-white/[0.05] text-xs uppercase tracking-[0.1em] text-mist"><tr><th className="p-3">Producto</th><th className="p-3">Receta</th><th className="p-3">Ingredientes</th><th className="p-3">Costo calculado</th><th className="p-3">Precio venta</th><th className="p-3">Margen estimado</th><th className="p-3">Acción</th></tr></thead><tbody>{filtered.map((row)=><tr key={row.source_key} className="border-t border-white/8 align-top"><td className="p-3 font-semibold text-ivory">{row.name}</td><td className="p-3"><InventoryRecipeStatusBadge status={row.status}/></td><td className="max-w-xs p-3 text-mist">{inventoryRecipeIngredients(row.components)}</td><td className="p-3 text-mist">{inventoryRecipeCost(row.status,row.calculated_cost)}</td><td className="p-3 text-ivory">{row.price==null?'—':money(row.price)}</td><td className="p-3 text-mist">{inventoryRecipeMargin(row)}</td><td className="p-3"><button className={ghostButton} onClick={()=>onConfigure(row.source_key)}>Configurar</button></td></tr>)}</tbody></table></div>
+      <div className="mt-5 grid gap-3 md:hidden">{filtered.map((row)=><article key={row.source_key} className={card}><div className="flex items-start justify-between gap-3"><h3 className="font-semibold text-ivory">{row.name}</h3><InventoryRecipeStatusBadge status={row.status}/></div><dl className="mt-4 grid grid-cols-2 gap-3 text-sm"><div className="col-span-2"><dt className="text-xs uppercase tracking-[0.12em] text-mist">Ingredientes</dt><dd className="mt-1 text-ivory">{inventoryRecipeIngredients(row.components)}</dd></div><div><dt className="text-xs uppercase tracking-[0.12em] text-mist">Costo</dt><dd className="mt-1 text-ivory">{inventoryRecipeCost(row.status,row.calculated_cost)}</dd></div><div><dt className="text-xs uppercase tracking-[0.12em] text-mist">Precio</dt><dd className="mt-1 text-ivory">{row.price==null?'—':money(row.price)}</dd></div><div><dt className="text-xs uppercase tracking-[0.12em] text-mist">Margen estimado</dt><dd className="mt-1 text-ivory">{inventoryRecipeMargin(row)}</dd></div></dl><button className={`${ghostButton} mt-5`} onClick={()=>onConfigure(row.source_key)}>Configurar</button></article>)}</div>
       {!filtered.length?<StateCard title="Sin resultados">No hay productos que coincidan con los filtros seleccionados.</StateCard>:null}
     </>
   </section>;
 }
 
-function InventoryRecipeStatusBadge({status}:{status:InventoryMenuRecipeStatus}) { const styles={missing:'border-white/12 bg-white/[0.05] text-mist',configured:'border-emerald-300/25 bg-emerald-300/10 text-emerald-100',partial:'border-amberGlow/25 bg-amberGlow/10 text-amber-100'}; const labels={missing:'Sin receta',configured:'Configurada',partial:'Costo parcial'}; return <span className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-1 text-[0.68rem] font-semibold ${styles[status]}`}>{labels[status]}</span>; }
+function InventoryRecipeStatusBadge({status}:{status:InventoryMenuRecipeStatus}) { const styles={missing:'border-white/12 bg-white/[0.05] text-mist',configured:'border-emerald-300/25 bg-emerald-300/10 text-emerald-100',partial:'border-amberGlow/25 bg-amberGlow/10 text-amber-100'}; return <span className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-1 text-[0.68rem] font-semibold ${styles[status]}`}>{inventoryMenuRecipeStatusLabels[status]}</span>; }
 function inventoryRecipeIngredients(components:Array<{name:string;quantity_base:number|null;unit:InventoryUnit}>) { if(!components.length)return '—'; const visible=components.slice(0,4).map((component)=>component.quantity_base==null?component.name:`${component.name} ${formatInventoryQuantity(component.quantity_base,component.unit)}`); return `${visible.join(', ')}${components.length>4?` +${components.length-4}`:''}`; }
 function inventoryRecipeCost(status:InventoryMenuRecipeStatus,cost:number|null) { if(status==='missing')return '—'; if(status==='partial')return cost==null?'Parcial · sin costo conocido':`Parcial ${money(cost)}`; return cost==null?'—':money(cost); }
+
+function inventoryRecipeMargin(row: InventoryMenuRecipeRow) {
+  if (row.estimated_margin == null) return '—';
+  const formatted = new Intl.NumberFormat('es-CO', { style: 'percent', maximumFractionDigits: 1 }).format(row.estimated_margin / 100);
+  return row.cost_status === 'partial' ? `${formatted} · estimación parcial` : formatted;
+}
 
 function ConfigurationTab({ data, onAction, onEditItem, onEditPresentation, onEditArea }: { data: InventoryData; onAction: (modal: Modal, itemId?: string) => void; onEditItem: (item: InventoryItem) => void; onEditPresentation: (presentation: InventoryData['presentations'][number]) => void; onEditArea: (area: InventoryAreaDefinition) => void }) {
   const [search,setSearch]=useState(''); const [area,setArea]=useState<InventoryArea|'all'>('all'); const [usageType,setUsageType]=useState<InventoryUsageType|'all'>('all'); const [active,setActive]=useState<'all'|'active'|'inactive'>('all');
   const filteredItems=data.items.filter((item)=>inventoryItemMatchesSearch(item,search)&&(area==='all'||item.areas.includes(area))&&(usageType==='all'||item.usage_type===usageType)&&(active==='all'||item.active===(active==='active')));
-  const [exporting, setExporting] = useState(false);
-  const [exportError, setExportError] = useState('');
-  async function exportConfiguration() {
-    setExporting(true);
-    setExportError('');
-    try {
-      const config = await loadInventoryConfiguration();
-      XLSX.writeFile(createInventoryConfigurationWorkbook(config), 'inventario-configurado-zafiro.xlsx');
-    } catch (reason) {
-      setExportError(reason instanceof Error ? reason.message : 'No se pudo exportar el inventario.');
-    } finally {
-      setExporting(false);
-    }
-  }
-  return <section className="mt-5"><div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className={sectionTitle}>Configuración administrativa</h2><p className={sectionCopy}>Administra artículos, áreas responsables, unidades base y presentaciones de compra.</p></div><div className="flex flex-wrap gap-2"><button className={ghostButton} onClick={() => XLSX.writeFile(createInventoryTemplateWorkbook(), 'plantilla-inventario-zafiro.xlsx')}>Descargar plantilla</button><button className={ghostButton} disabled={exporting} onClick={() => void exportConfiguration()}>{exporting ? 'Exportando…' : 'Exportar inventario actual'}</button><button className={primaryButton} onClick={() => onAction('import')}>Importar inventario</button></div></div>
-    {exportError && <p role="alert" className="mt-3 text-sm text-rose-200">{exportError}</p>}
+  return <section className="mt-5"><div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className={sectionTitle}>Configuración administrativa</h2><p className={sectionCopy}>Administra artículos, áreas responsables, unidades base y presentaciones de compra.</p></div><div className="flex flex-wrap gap-2"><button className={ghostButton} onClick={() => XLSX.writeFile(createInventoryTemplateWorkbook(), 'plantilla-inventario-zafiro.xlsx')}>Descargar plantilla</button><button className={ghostButton} onClick={() => onAction('export')}>Exportar inventario actual</button><button className={primaryButton} onClick={() => onAction('import')}>Importar inventario</button></div></div>
     <details className="group mt-6 rounded-[1.1rem] border border-white/10 bg-white/[0.025]">
       <summary className="flex cursor-pointer list-none items-center justify-between gap-4 p-5 [&::-webkit-details-marker]:hidden"><div><h3 className="font-display text-2xl text-ivory">Áreas de inventario</h3><p className="mt-2 text-sm text-mist">Organizan artículos y reportes. Crear un área no crea roles ni espacios del POS.</p></div><span className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold uppercase tracking-[0.15em] text-cyanGlow"><span className="group-open:hidden">Mostrar</span><span className="hidden group-open:inline">Ocultar</span><span aria-hidden="true" className="flex h-4 w-4 items-center justify-center text-sm leading-none transition group-open:rotate-180">▾</span></span></summary>
       <div className="border-t border-white/10 p-5"><div className="flex justify-end"><button className={primaryButton} onClick={()=>onAction('area')}>Crear área</button></div><div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">{data.areas.map((area)=><article key={area.code} className={card}><div className="flex items-start justify-between gap-3"><div><p className="font-semibold text-ivory">{area.name}</p><p className="mt-1 font-mono text-xs text-mist">{area.code}</p></div><span className={`rounded-full border px-2.5 py-1 text-[0.62rem] uppercase tracking-[0.12em] ${area.active?'border-emerald-300/25 bg-emerald-300/10 text-emerald-100':'border-white/10 bg-white/[0.04] text-mist'}`}>{area.active?'Activa':'Inactiva'}</span></div><p className="mt-3 text-sm text-mist">{area.system_protected?'Área operativa del POS':'Área de inventario'}</p><button className={`${ghostButton} mt-4`} onClick={()=>onEditArea(area)}>Editar</button></article>)}</div></div>
@@ -344,6 +340,66 @@ function ConfigurationTab({ data, onAction, onEditItem, onEditPresentation, onEd
       <button type="button" className={ghostButton} onClick={() => onAction('presentation', item.id)}>+ Crear presentación</button>
     </div> : null}</div></div>)}</div>{!filteredItems.length?<StateCard title="Sin resultados">No hay artículos configurados que coincidan con la búsqueda.</StateCard>:null}
   </section>;
+}
+
+function InventoryExportDialog({ onClose }: { onClose: () => void }) {
+  const [includeConfiguration, setIncludeConfiguration] = useState(true);
+  const [includeProfitability, setIncludeProfitability] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [error, setError] = useState('');
+  const canDownload = includeConfiguration || includeProfitability;
+
+  const download = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canDownload || exporting) return;
+    setExporting(true);
+    setError('');
+    try {
+      const [configuration, data] = await Promise.all([
+        includeConfiguration ? loadInventoryConfiguration() : null,
+        includeProfitability ? loadInventorySections(['items', 'recipes', 'menu_items', 'areas']) : null,
+      ]);
+      let profitability = null;
+      if (data) {
+        const { areas, items, recipes, menu_items } = data;
+        if (!data.can_configure || !areas || !items || !recipes || !menu_items) {
+          throw new Error('No se pudo consultar la rentabilidad del menú.');
+        }
+        const products = menuProductsWithPreparationArea(menu_items).map((product) => ({
+          ...product,
+          preparation_area: inventoryAreaName(areas, product.area),
+        }));
+        profitability = buildInventoryMenuRecipeRows(products, recipes, items);
+      }
+      const workbook = createInventoryExportWorkbook(configuration, profitability);
+      XLSX.writeFile(workbook, includeConfiguration ? 'inventario-configurado-zafiro.xlsx' : 'rentabilidad-menu-zafiro.xlsx');
+      onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'No se pudo exportar el inventario.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  return <Dialog title="Exportar inventario actual" compact>
+    <form className="space-y-4" onSubmit={(event) => void download(event)} onKeyDown={(event) => { if (event.key === 'Escape' && !exporting) onClose(); }}>
+      <fieldset aria-label="Contenido del Excel" className="space-y-2" disabled={exporting}>
+        <label className="flex items-center gap-3 rounded-[0.9rem] border border-white/10 px-3 py-3 text-sm text-ivory">
+          <input type="checkbox" autoFocus checked={includeConfiguration} onChange={(event) => setIncludeConfiguration(event.target.checked)} />
+          Configuración del inventario
+        </label>
+        <label className="flex items-center gap-3 rounded-[0.9rem] border border-white/10 px-3 py-3 text-sm text-ivory">
+          <input type="checkbox" checked={includeProfitability} onChange={(event) => setIncludeProfitability(event.target.checked)} />
+          Incluir análisis de costos y rentabilidad del menú
+        </label>
+      </fieldset>
+      {error ? <PageError message={error} /> : null}
+      <div className="flex flex-wrap justify-end gap-2">
+        <button type="button" className={ghostButton} disabled={exporting} onClick={onClose}>Cancelar</button>
+        <button type="submit" className={primaryButton} disabled={exporting || !canDownload}>{exporting ? 'Descargando…' : 'Descargar Excel'}</button>
+      </div>
+    </form>
+  </Dialog>;
 }
 
 function ReceiveDialog({ data, initialItemId, initialSubmission, pendingRefreshVersion, busy, onClose, onSave }: DialogProps & { data: InventoryData; initialItemId: string | null; initialSubmission: InventorySubmission | null; pendingRefreshVersion: number }) {
@@ -630,13 +686,13 @@ function InventoryImportDialog({ onClose, onImport, areas }: {
 function AdjustmentDialog({ data,itemId,busy,onClose,onSave }: DialogProps & {data:InventoryData;itemId:string}) { const item=data.items.find((row)=>row.id===itemId); const [initial]=useState(()=>item?.tracking_started_at==null); const [quantity,setQuantity]=useState(''); const [reason,setReason]=useState(''); const [costDisplay,setCostDisplay]=useState(''); const [costValue,setCostValue]=useState<number|null>(null); return <Dialog title={initial?'Registrar conteo inicial':'Registrar corrección compensatoria'} onClose={onClose}><form className="space-y-4" onSubmit={(e)=>{e.preventDefault();void onSave(initial?{action:'initial_count',item_id:itemId,quantity:Number(quantity),initial_unit_cost:costValue,reason}:{action:'correction',item_id:itemId,quantity_delta:Number(quantity),reason},initial?'Conteo inicial registrado.':'Corrección registrada sin alterar el historial.');}}><Field label="Artículo"><div className={lockedValueClass}>{item?.name ?? 'Artículo no disponible'} · {item?formatInventoryQuantity(item.balance,item.base_unit):''}</div></Field><Field label={initial?'Cantidad física inicial':'Cantidad a sumar o restar (usa signo negativo)'}><input className={inputClass} type="number" min={initial?'0':undefined} step="0.001" required value={quantity} onChange={(e)=>setQuantity(e.target.value)}/></Field>{initial?<Field label="Costo unitario inicial estimado o conocido (COP, opcional)"><input className={inputClass} inputMode="decimal" value={costDisplay} onChange={(e)=>{const formatted=inventoryMoneyInput(e.target.value);setCostDisplay(formatted.display);setCostValue(formatted.value);}}/><span className="mt-2 block text-xs text-mist">Si no lo conoces, deja el campo vacío: la cantidad se guardará con valoración explícitamente desconocida.</span></Field>:null}<Field label="Motivo"><textarea className={inputClass} required rows={3} value={reason} onChange={(e)=>setReason(e.target.value)}/></Field><DialogButtons busy={busy} onClose={onClose} label={initial?'Activar seguimiento':'Registrar corrección'} disabled={!item||quantity===''||!reason.trim()}/></form></Dialog>; }
 
 interface DialogProps { busy:boolean; onClose:()=>void; onSave:(payload:Record<string,unknown>,message:string)=>Promise<void>; }
-function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+function Dialog({ title, onClose, children, compact = false }: { title: string; onClose?: () => void; children: ReactNode; compact?: boolean }) {
   return (
     <div className="zafiro-viewport-overlay zafiro-modal-backdrop z-50 bg-black/75" role="dialog" aria-modal="true" aria-label={title}>
-      <div data-zafiro-modal-scroller className="zafiro-modal-panel w-full max-w-2xl rounded-[1.4rem] border border-white/12 bg-[#0d0d13] p-5 shadow-2xl sm:p-7">
+      <div data-zafiro-modal-scroller className={`zafiro-modal-panel w-full ${compact ? 'max-w-md' : 'max-w-2xl'} rounded-[1.4rem] border border-white/12 bg-[#0d0d13] p-5 shadow-2xl sm:p-7`}>
         <div className="mb-5 flex items-center justify-between gap-3">
           <h2 className="font-display text-3xl text-ivory">{title}</h2>
-          <button className={ghostButton} onClick={onClose} type="button">Cerrar</button>
+          {onClose ? <button className={ghostButton} onClick={onClose} type="button">Cerrar</button> : null}
         </div>
         {children}
       </div>
