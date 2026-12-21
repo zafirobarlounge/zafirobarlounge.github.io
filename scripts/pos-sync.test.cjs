@@ -427,7 +427,6 @@ function posHarness(loader) {
     savingLineItemRef: { current: false },
     tableContextRef: { current: null },
     selectedTableIdRef: { current: null },
-    setTableContext() {},
     isPosTableContextValid: repo.isPosTableContextValid,
     mapPosRealtimeOrderItem: repo.mapPosRealtimeOrderItem,
     mapPosRealtimeLog: repo.mapPosRealtimeLog,
@@ -1100,7 +1099,7 @@ test('upper POS notifications expire after five seconds for success and eight fo
   }
 });
 
-test('table context effect blocks while loading and ignores responses after closing/reopening or unmount', async () => {
+test('table context effect ignores responses after closing/reopening or unmount', async () => {
   const requests = [];
   const rows = tableContextRows();
   const repo = loadRepository(contextMutationClient(rows));
@@ -1108,68 +1107,99 @@ test('table context effect blocks while loading and ignores responses after clos
   const context = {
     selectedTable: { id: 't1' }, activeTab: 'floor',
     selectedTableId: 't1', selectedTableIdRef: { current: 't1' }, isPosTableContextValid: repo.isPosTableContextValid,
-    tableContextRequestRef: { current: 0 }, tableContextRef: { current: loaded },
+    tableContextRequestRef: { current: 0 }, tableContextRef: { current: loaded }, pendingTableContextRef: { current: null },
     savingLineItemRef: { current: false },
-    setTableContext(value) { context.current = value; }, setErrorMessage() {},
+    setErrorMessage() {},
     loadPosTableContextFromSupabase() { return new Promise((resolve) => requests.push(resolve)); },
   };
   const mount = () => evaluate(`(${getEffect(posPath, 'const requestId = ++tableContextRequestRef.current')})()`, context);
   const close = mount();
-  assert.equal(context.current, null);
   assert.equal(context.tableContextRef.current, null);
   close();
   const unmount = mount();
   requests[0](loaded); await settle();
-  assert.equal(context.current, null);
+  assert.equal(context.tableContextRef.current, null);
   requests[1](loaded); await settle();
-  assert.equal(context.current, loaded);
+  assert.equal(context.tableContextRef.current, loaded);
   unmount();
   const lateUnmount = mount();
   lateUnmount();
   requests[2](loaded); await settle();
-  assert.equal(context.current, null);
+  assert.equal(context.tableContextRef.current, null);
 });
 
-test('actual add handler blocks duplicate clicks and releases the guard after primary save, not trailing sync', async () => {
-  const repo = loadRepository(contextMutationClient(tableContextRows()));
+test('first add waits for an empty table to load and saves once despite duplicate clicks', async () => {
+  const repo = loadRepository(contextMutationClient(tableContextRows(true)));
   const loaded = await repo.loadPosTableContextFromSupabase('t1');
+  assert.equal(loaded.order, null);
+  let finishLoading;
   let confirm;
   let calls = 0;
+  let reads = 0;
   const context = {
     selectedTable: { id: 't1', code: '01' }, actor: contextActor,
     selectedTableIdRef: { current: 't1' },
-    tableContextRef: { current: loaded }, savingLineItemRef: { current: false },
+    tableContextRef: { current: null }, savingLineItemRef: { current: false },
+    tableContextRequestRef: { current: 1 },
+    pendingTableContextRef: { current: new Promise((resolve) => { finishLoading = resolve; }) },
     tableContextEventsRef: { current: [] }, isPosTableContextValid: repo.isPosTableContextValid,
     isLineQuantityValid: true, parsedLineQuantity: 1, addItemMode: 'menu', replaceTargetItemId: null,
     selectedProduct: { sourceKey: null, name: 'Producto', slug: 'producto', type: 'comida', price: 12345 },
     lineNotes: 'Persisted notes', pendingOrderItemFocusRef: { current: null },
-    setIsSavingLineItem(value) { context.saving = value; }, setTableContext() {},
+    setIsSavingLineItem(value) { context.saving = value; },
     setErrorMessage() {}, setPosState() {}, setLineNotes() {}, setLineQuantity() {},
     updateTableContextFromRealtime() {}, invalidateTableContext() { context.invalidations = (context.invalidations ?? 0) + 1; },
-    addItemsToTableInSupabase() { calls++; return new Promise((resolve) => { confirm = resolve; }); },
+    loadPosTableContextFromSupabase(tableId) {
+      assert.equal(tableId, 't1');
+      reads++;
+      return Promise.resolve(loaded);
+    },
+    addItemsToTableInSupabase(tableId, items, actor, tableContext) {
+      assert.equal(tableId, 't1');
+      assert.equal(tableContext, loaded);
+      calls++;
+      return new Promise((resolve) => { confirm = resolve; });
+    },
     async executeAction(label, action, options) { const result = await action(); options.onSuccess(result); },
   };
   const add = evaluate(`(${componentCallback('handleAddOrReplaceItem')})`, context);
   const pending = add();
   assert.equal(context.saving, true);
   await add();
+  assert.equal(calls, 0);
+  finishLoading(loaded);
+  await settle();
+  await add();
   assert.equal(calls, 1);
-  confirm([loaded.items[0]]);
+  confirm([]);
   await pending;
   assert.equal(context.saving, false);
   assert.equal(context.savingLineItemRef.current, false);
+  assert.equal(reads, 0, 'reuse the in-flight load');
+
   context.tableContextRef.current = null;
-  await add();
-  assert.equal(calls, 1, 'no save without a loaded context');
-  context.tableContextRef.current = loaded;
+  context.pendingTableContextRef.current = null;
+  context.tableContextRequestRef.current++;
+  const afterInvalidation = add();
+  await settle();
+  assert.equal(reads, 1, 'the same click reloads a context that was just invalidated');
+  assert.equal(calls, 2);
+  confirm([]);
+  await afterInvalidation;
+
   context.selectedTableIdRef.current = 't2';
   await add();
-  assert.equal(calls, 1, 'a stale handler cannot save after selection has changed');
+  assert.equal(calls, 2, 'a stale handler cannot save after selection has changed');
   context.selectedTableIdRef.current = 't1';
   context.tableContextRef.current = { ...loaded, tableId: 't2' };
-  await add();
-  assert.equal(calls, 1, 'context.tableId must match the actual selected ID');
-  assert.equal(context.invalidations, 3, 'missing/mismatched context requests reload');
+  context.pendingTableContextRef.current = new Promise((resolve) => { finishLoading = resolve; });
+  const staleAdd = add();
+  context.selectedTableIdRef.current = 't2';
+  context.tableContextRequestRef.current++;
+  finishLoading(loaded);
+  await assert.rejects(staleAdd, /La mesa cambió/);
+  assert.equal(calls, 2, 'a table change during loading prevents the write');
+  assert.equal(context.saving, false);
 });
 
 test('selection changes synchronously clear context before the next React effect', () => {
@@ -1196,8 +1226,9 @@ test('F5 waits for explicit selection; rapid A-to-B switch discards A even befor
   const context = {
     selectedTable: { id: 't1' }, selectedTableId: null, selectedTableIdRef: { current: null }, activeTab: 'floor',
     tableContextRequestRef: { current: 0 }, tableContextRef: { current: null }, savingLineItemRef: { current: false },
+    pendingTableContextRef: { current: null },
     isPosTableContextValid: repo.isPosTableContextValid,
-    setTableContext(value) { context.current = value; }, setErrorMessage() {},
+    setErrorMessage() {},
     loadPosTableContextFromSupabase(id) { return new Promise((resolve) => requests.push({ id, resolve })); },
   };
   const mount = () => evaluate(`(${getEffect(posPath, 'const requestId = ++tableContextRequestRef.current')})()`, context);
@@ -1205,16 +1236,16 @@ test('F5 waits for explicit selection; rapid A-to-B switch discards A even befor
   assert.equal(requests.length, 0);
   context.selectedTableId = 't1'; context.selectedTableIdRef.current = 't1';
   const cleanupA = mount();
-  assert.equal(context.current, null, 'automatic selection is not a ready context');
+  assert.equal(context.tableContextRef.current, null, 'automatic selection is not a ready context');
   context.selectedTableId = 't2'; context.selectedTableIdRef.current = 't2';
   requests[0].resolve(a); await settle();
-  assert.equal(context.current, null, 'late A cannot be accepted while B is selected');
+  assert.equal(context.tableContextRef.current, null, 'late A cannot be accepted while B is selected');
   cleanupA();
   context.selectedTable = { id: 't2' };
   const cleanupB = mount();
   assert.equal(requests[1].id, 't2');
   requests[1].resolve(b); await settle();
-  assert.equal(context.current.tableId, 't2');
+  assert.equal(context.tableContextRef.current.tableId, 't2');
   cleanupB();
 });
 
