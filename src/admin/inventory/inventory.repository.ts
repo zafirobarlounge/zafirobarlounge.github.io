@@ -4,44 +4,54 @@ import type { InventoryArea, InventoryCursor, InventoryCursorPage, InventoryData
 import type { InventoryConfiguration, InventoryImportPayload } from './inventory-import';
 
 export type InventoryRealtimeEventKind = 'movement' | 'submission' | 'receipt' | 'configuration';
+export type InventoryDataSection = 'areas' | 'items' | 'presentations' | 'recipes' | 'menu_items' | 'pending_review_count';
+export type InventoryRealtimeChange = { kind: InventoryRealtimeEventKind; scope: string };
 let inventoryRealtimeChannelSequence = 0;
 
 export function subscribeToInventoryRealtime(
-  onChange: (eventKinds: InventoryRealtimeEventKind[]) => void,
+  onChange: (eventKinds: InventoryRealtimeEventKind[], changes: InventoryRealtimeChange[]) => void,
   debounceMs = 80,
+  options?: { ignoreRequest: (id: string) => boolean; onReconnect: () => void },
 ) {
   const supabase = getSupabaseClient();
   const channel: RealtimeChannel = supabase.channel(`zafiro-inventory-live-${++inventoryRealtimeChannelSequence}`);
-  const pendingKinds = new Set<InventoryRealtimeEventKind>();
+  const pendingChanges = new Map<string, InventoryRealtimeChange>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let active = true;
+  let connectedOnce = false;
 
   const flush = () => {
     timer = null;
-    if (!active || pendingKinds.size === 0) return;
-    const kinds = Array.from(pendingKinds);
-    pendingKinds.clear();
-    onChange(kinds);
+    if (!active || pendingChanges.size === 0) return;
+    const changes = [...pendingChanges.values()];
+    pendingChanges.clear();
+    onChange([...new Set(changes.map(({ kind }) => kind))], changes);
   };
 
   channel
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'inventory_realtime_events' },
       (payload: RealtimePostgresChangesPayload<Record<string, unknown>>) => {
         if (!active) return;
-        const kind = (payload.new as Record<string, unknown>)?.event_kind;
+        const event = payload.new as Record<string, unknown>;
+        if (typeof event.request_id === 'string' && options?.ignoreRequest(event.request_id)) return;
+        const kind = event.event_kind;
         if (kind === 'movement' || kind === 'submission' || kind === 'receipt' || kind === 'configuration') {
-          pendingKinds.add(kind);
+          const scope = typeof event.change_scope === 'string' ? event.change_scope : '';
+          pendingChanges.set(`${kind}:${scope}`, { kind, scope });
+          if (timer == null) timer = setTimeout(flush, debounceMs);
         }
-        if (timer != null) clearTimeout(timer);
-        timer = setTimeout(flush, debounceMs);
       })
-    .subscribe();
+    .subscribe((status) => {
+      if (!active || status !== 'SUBSCRIBED') return;
+      if (connectedOnce) options?.onReconnect();
+      connectedOnce = true;
+    });
 
   return () => {
     if (!active) return;
     active = false;
     if (timer != null) clearTimeout(timer);
-    pendingKinds.clear();
+    pendingChanges.clear();
     void supabase.removeChannel(channel);
   };
 }
@@ -50,6 +60,16 @@ export async function loadInventory(usageType: InventoryUsageType | null = null,
   const { data, error } = await getSupabaseClient().rpc('inventory_read' as never, { requested_usage_type: usageType, requested_area: area } as never);
   if (error) throw new Error(`No se pudo cargar inventario: ${error.message}. Verifica que la migración 015 esté aplicada en QA.`);
   return data as unknown as InventoryData;
+}
+
+export async function loadInventorySections(sections: InventoryDataSection[]) {
+  const { data, error } = await getSupabaseClient().rpc('inventory_read' as never, {
+    requested_usage_type: null,
+    requested_area: null,
+    requested_sections: sections,
+  } as never);
+  if (error) throw new Error(`No se pudo cargar inventario: ${error.message}`);
+  return data as Partial<InventoryData>;
 }
 
 export async function loadInventoryRecentSubmissions(area: PosInventoryArea): Promise<InventorySubmission[]> {
@@ -133,20 +153,29 @@ export async function saveInventoryPurchase(requestId: string, payload: Record<s
   return data as unknown as { purchase_id: string; receipt_id: string; expense_movement_id: string | null; payment_status: 'paid' | 'pending' };
 }
 
-export async function deleteInventoryConfiguration(requestId: string, payload: Record<string, unknown>) {
-  const { data, error } = await getSupabaseClient().rpc('inventory_delete_configuration' as never, { request_id: requestId, payload } as never);
-  if (error) throw new Error(error.message);
-  return data;
+export async function writeInventoryWithRealtime<T = unknown>(
+  requestId: string,
+  operation: 'command' | 'purchase' | 'delete' | 'import',
+  payload: Record<string, unknown> | InventoryImportPayload,
+  importContext?: { fingerprint: string; expected_preview: InventoryImportServerPreview },
+) {
+  const { data, error } = await getSupabaseClient().rpc('inventory_write_with_realtime' as never, {
+    request_id: requestId, operation, payload, ...importContext,
+  } as never);
+  if (error) throw Object.assign(new Error(error.message), { confirmedRejection: Boolean(error.code) });
+  return data as { result: T; changes: InventoryRealtimeChange[] };
 }
 
+export type InventoryImportValue = string | number | boolean | string[] | null;
+
 export interface InventoryImportServerPreview {
-  new_articles: string[];
-  existing_articles: string[];
-  new_presentations: string[];
-  existing_presentations: string[];
-  new_menu_products: string[];
-  existing_menu_products: string[];
-  menu_association_count: number;
+  records: {
+    kind: 'article' | 'presentation' | 'component';
+    key: string[];
+    label: string;
+    status: 'new' | 'updated' | 'unchanged';
+    fields: { field: string; before: InventoryImportValue; after: InventoryImportValue }[];
+  }[];
   initial_count_count: number;
   warnings: string[];
   errors: string[];
@@ -160,14 +189,17 @@ export async function loadInventoryConfiguration() {
 
 export async function previewInventoryImport(payload: InventoryImportPayload) {
   const { data, error } = await getSupabaseClient().rpc('inventory_import_preview' as never, { payload } as never);
-  if (error) throw new Error(`No se pudo validar la importación: ${error.message}. Verifica que la migración 007 esté aplicada en QA.`);
+  if (error) throw new Error(`No se pudo validar la importación: ${error.message}`);
   return data as unknown as InventoryImportServerPreview;
 }
 
-export async function commitInventoryImport(requestId: string, fingerprint: string, payload: InventoryImportPayload) {
-  const { data, error } = await getSupabaseClient().rpc('inventory_import_commit' as never, { request_id: requestId, fingerprint, payload } as never);
-  if (error) throw new Error(`No se pudo importar el inventario: ${error.message}`);
-  return data as unknown as { created_articles: number; created_presentations: number; created_menu_associations: number; created_initial_counts: number };
+export function commitInventoryImport(requestId: string, fingerprint: string, payload: InventoryImportPayload, preview: InventoryImportServerPreview) {
+  return writeInventoryWithRealtime<{
+    created_articles: number; updated_articles: number;
+    created_presentations: number; updated_presentations: number;
+    created_menu_associations: number; updated_menu_associations: number;
+    created_initial_counts: number;
+  }>(requestId, 'import', payload, { fingerprint, expected_preview: preview });
 }
 
 export interface PosConsumptionResolutionLine {

@@ -20,7 +20,8 @@ const workbookBuffer = (sheets) => {
 test('plantilla contiene las cuatro hojas y los encabezados exactos', () => {
   const workbook = createInventoryTemplateWorkbook();
   assert.deepEqual(Array.from(workbook.SheetNames), ['Articulos','Presentaciones','ConsumoMenu','Pendientes']);
-  assert.deepEqual(Array.from(XLSX.utils.sheet_to_json(workbook.Sheets.Articulos, { header: 1 })[0]), ['codigo','nombre','area','unidad_base','tipo_uso','existencia_inicial','costo_unitario_inicial','minimo','objetivo','observaciones']);
+  assert.deepEqual(Array.from(XLSX.utils.sheet_to_json(workbook.Sheets.Articulos, { header: 1 })[0]), ['codigo','nombre','area','unidad_base','tipo_uso','existencia_inicial','costo_unitario_inicial','minimo','objetivo','observaciones','activo']);
+  assert.deepEqual(Array.from(XLSX.utils.sheet_to_json(workbook.Sheets.ConsumoMenu, { header: 1 })[0]), [...headers.ConsumoMenu, 'descontar_inventario']);
 });
 
 test('lee varias hojas, omite filas vacías y conserva vacío como null', () => {
@@ -37,6 +38,21 @@ test('lee varias hojas, omite filas vacías y conserva vacío como null', () => 
   assert.equal(parsed.payload.articles[0].usage_type, 'consumable');
   assert.equal(parsed.payload.presentations.length, 2);
   assert.equal(parsed.payload.presentations[0].suggested_package_cost, null);
+  assert.equal(parsed.payload.menu_consumption[0].controls_inventory ?? true, true);
+});
+
+test('valida cantidades y valores de descuento para componentes de artículos ya existentes', () => {
+  const row = { producto_menu:'comida::pan::1',codigo_articulo:'PAN',cantidad_base:2,unidad:'unidad',tipo_control:'parcial' };
+  const parse = (value) => parseInventoryWorkbook(workbookBuffer({ Articulos: [], Presentaciones: [], ConsumoMenu: [value] }));
+  for (const [discount, quantity, controls] of [['Sí',2,true],['No',2,false],['No',null,false]]) {
+    const parsed = parse({ ...row, descontar_inventario: discount, cantidad_base: quantity });
+    assert.deepEqual(Array.from(parsed.errors), []);
+    assert.equal(parsed.payload.menu_consumption[0].controls_inventory, controls);
+    assert.equal(parsed.payload.menu_consumption[0].quantity_base, quantity);
+  }
+  assert.ok(parse({ ...row, descontar_inventario:'Sí', cantidad_base:null }).errors.some((error) => error.includes('obligatoria')));
+  assert.ok(parse({ ...row, descontar_inventario:'No', cantidad_base:0 }).errors.some((error) => error.includes('mayor que cero')));
+  assert.ok(parse({ ...row, descontar_inventario:'A veces' }).errors.some((error) => error.includes('Sí o No')));
 });
 
 test('normaliza tipos de uso y rechaza operativos en recetas', () => {

@@ -195,6 +195,15 @@ export interface InventoryRecipe {
 
 export type InventoryMenuRecipeStatus = 'missing' | 'configured' | 'partial';
 
+export interface InventoryMenuProduct {
+  source_key: string;
+  name: string;
+  price: number | null;
+  visible: boolean;
+  disponible: boolean;
+  tipo: string;
+}
+
 export interface InventoryMenuRecipeRow {
   source_key: string;
   name: string;
@@ -295,7 +304,7 @@ export interface InventoryData {
   items: InventoryItem[];
   presentations: InventoryPresentation[];
   recipes: InventoryRecipe[];
-  menu_items: Array<{ source_key: string; name: string; price: number | null }>;
+  menu_items: InventoryMenuProduct[];
   submissions: InventorySubmission[];
   receipts: InventoryReceipt[];
   movements: InventoryMovement[];

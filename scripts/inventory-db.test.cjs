@@ -83,6 +83,7 @@ test('PostgreSQL aislado: inventario, permisos, conversiones, POS e idempotencia
     sql(readFileSync('supabase/migrations/202610120023_inventory_receipt_multi_request_allocations.sql', 'utf8'));
     sql(readFileSync('supabase/migrations/202610120024_inventory_submission_receipt_history.sql', 'utf8'));
     sql(readFileSync('supabase/migrations/202612120001_inventory_configuration_export.sql', 'utf8'));
+    sql(readFileSync('supabase/migrations/20261221035315_inventory_management_improvements.sql', 'utf8'));
     sql(`truncate public.inventory_realtime_events;`);
     sql(`insert into public.admin_users(email) values ('admin@test.invalid');
       insert into public.staff_profiles(email,full_name,is_active) values ('super@test.invalid','Superadmin',true),('cashier@test.invalid','Caja',true),('bar@test.invalid','Bar',true),('kitchen@test.invalid','Cocina',true),('waiter@test.invalid','Mesero',true),('inactive@test.invalid','Inactivo',false);
@@ -105,12 +106,21 @@ test('PostgreSQL aislado: inventario, permisos, conversiones, POS e idempotencia
     await t.test('señal Realtime no expone costos y cubre configuración, movimientos y solicitudes', () => {
       const item=command('admin@test.invalid',{action:'save_item',name:'Señal realtime',base_unit:'unit',precision_scale:0,areas:['bar']});
       command('cashier@test.invalid',{action:'initial_count',item_id:item.id,quantity:4,reason:'Prueba realtime'});
-      command('bar@test.invalid',{action:'submit',kind:'replenishment',area:'bar',status:'sent',notes:'Prueba realtime',lines:[{item_id:item.id,requested_quantity:2,notes:''}]});
+      const submission = command('bar@test.invalid',{action:'submit',kind:'replenishment',area:'bar',status:'sent',notes:'Prueba realtime',lines:[{item_id:item.id,requested_quantity:2,notes:''}]});
       assert.equal(sql(`select string_agg(distinct event_kind,',' order by event_kind) from public.inventory_realtime_events;`),'configuration,movement,submission');
       assert.equal(Number(sql(login('bar@test.invalid')+`select count(*) from public.inventory_realtime_events;`))>0,true);
       assert.equal(sql(login('waiter@test.invalid')+`select count(*) from public.inventory_realtime_events;`),'0');
-      assert.equal(sql(`select count(*) from information_schema.columns where table_schema='public' and table_name='inventory_realtime_events' and column_name not in ('id','event_kind','occurred_at');`),'0');
+      assert.equal(sql(`select count(*) from information_schema.columns where table_schema='public' and table_name='inventory_realtime_events' and column_name not in ('id','event_kind','occurred_at','request_id','change_scope');`),'0');
       assert.equal(sql(`select count(*) from pg_trigger where not tgisinternal and tgname in ('inventory_movements_realtime','inventory_submissions_realtime','inventory_receipts_realtime');`),'3');
+      const requestId = randomUUID();
+      const payload = { action:'save_presentation', item_id:item.id, name:'Paca de señal', content_per_package:4, content_unit:'unit' };
+      const write = JSON.parse(sql(login('admin@test.invalid') + `select public.inventory_write_with_realtime('${requestId}',${quote(JSON.stringify(payload))},'command');`));
+      assert.deepEqual(write.changes, [{kind:'configuration',scope:'presentations'}]);
+      assert.equal(sql(`select count(*) from public.inventory_realtime_events where request_id='${requestId}' and change_scope='presentations';`),'1');
+      const allocationsRequest = randomUUID();
+      assert.equal(sql(`begin; set local zafiro.inventory_request_id='${allocationsRequest}';
+        update public.inventory_submissions set status=status where id='${submission.id}';
+        select count(*) from public.inventory_realtime_events where request_id='${allocationsRequest}' and event_kind='submission'; commit;`),'1');
     });
     await t.test('POS ve productos disponibles aunque estén ocultos de la web', () => {
       sql(`insert into public.menu_items(source_key,legacy_id,slug,hoja_origen,tipo,name,orden,visible,disponible,destacado) values ('menu-private-pos',9010,'private-pos','test','Comida','Poke POS',10,false,true,false);`);
@@ -123,6 +133,11 @@ test('PostgreSQL aislado: inventario, permisos, conversiones, POS e idempotencia
       const superadmin = JSON.parse(sql(login('super@test.invalid')+`select public.inventory_read();`));
       assert.equal(catalogAdmin.menu_items.find((item)=>item.source_key==='menu-burger').price, 30000);
       assert.equal(superadmin.menu_items.find((item)=>item.source_key==='menu-burger').price, 30000);
+      const catalogOnly = JSON.parse(sql(login('admin@test.invalid')+`select public.inventory_read(null,null,array['menu_items']);`));
+      assert.deepEqual(Object.keys(catalogOnly).sort(), ['can_configure','can_manage','menu_items']);
+      assert.deepEqual(catalogOnly.menu_items.find((item)=>item.source_key==='menu-private-pos'), {
+        source_key:'menu-private-pos',name:'Poke POS',price:null,visible:false,disponible:true,tipo:'Comida',
+      });
       assert.equal(sql(login('super@test.invalid')+`select count(*) from public.menu_items;`), '0');
       assert.deepEqual(JSON.parse(sql(login('bar@test.invalid')+`select public.inventory_read();`)).menu_items, []);
     });
@@ -747,7 +762,7 @@ test('PostgreSQL aislado: inventario, permisos, conversiones, POS e idempotencia
         menu_consumption: [{ menu_item_source_key:'menu-soda',item_code:'IMPORT_PAN',quantity_base:1,unit:'unit',control_mode:'partial' }],
       };
       const firstPreview = previewImport('admin@test.invalid', payload);
-      assert.deepEqual(firstPreview.new_articles, ['IMPORT_PAN']);
+      assert.deepEqual(firstPreview.records.map(row => [row.kind, row.status]), [['article','new'],['presentation','new'],['component','new']]);
       assert.equal(firstPreview.initial_count_count, 0);
       assert.equal(firstPreview.errors.length, 0);
       for (const email of ['cashier@test.invalid','bar@test.invalid','kitchen@test.invalid']) {
@@ -769,20 +784,27 @@ test('PostgreSQL aislado: inventario, permisos, conversiones, POS e idempotencia
       assert.equal(Number(sql('select count(*) from public.pos_cash_movements;')), before.expenses);
       assert.equal(Number(sql('select count(*) from public.pos_order_items;')), before.sales);
       assert.deepEqual(commitImport('admin@test.invalid', payload, fingerprint, requestId), result);
-      assert.deepEqual(commitImport('admin@test.invalid', payload, fingerprint, randomUUID()), result);
+      const repeated = commitImport('admin@test.invalid', payload, fingerprint, randomUUID());
+      assert.deepEqual([repeated.created_articles,repeated.created_presentations,repeated.created_menu_associations], [0,0,0]);
       const existingPreview=previewImport('admin@test.invalid',payload);
-      assert.deepEqual(existingPreview.existing_articles,['IMPORT_PAN']);
-      assert.equal(existingPreview.existing_presentations.length,1);
-      assert.deepEqual(existingPreview.existing_menu_products,['menu-soda']);
+      assert.ok(existingPreview.records.every(record => record.status === 'unchanged'));
       assert.equal(sql("select count(*) from public.inventory_items where import_code='IMPORT_PAN';"), '1');
       assert.equal(sql("select count(*) from public.inventory_purchase_presentations p join public.inventory_items i on i.id=p.item_id where i.import_code='IMPORT_PAN';"), '1');
 
-      const articleConflict = structuredClone(payload); articleConflict.articles[0].name = 'Otro nombre';
-      assert.ok(previewImport('admin@test.invalid', articleConflict).errors.some((value) => value.includes('Conflicto en artículo')));
-      const presentationConflict = structuredClone(payload); presentationConflict.presentations[0].content_per_package = 6;
-      assert.ok(previewImport('admin@test.invalid', presentationConflict).errors.some((value) => value.includes('Conflicto en presentación')));
-      const recipeConflict = structuredClone(payload); recipeConflict.menu_consumption[0].quantity_base = 2;
-      assert.ok(previewImport('admin@test.invalid', recipeConflict).errors.some((value) => value.includes('Conflicto en receta')));
+      const modified = structuredClone(payload);
+      Object.assign(modified.articles[0], {name:'Otro nombre', area:'both', minimum_quantity:1, target_quantity:5, notes:'Actualizado', active:false});
+      Object.assign(modified.presentations[0], {content_per_package:6, suggested_package_cost:5200, notes:'Paca nueva', active:false});
+      Object.assign(modified.menu_consumption[0], {quantity_base:2, controls_inventory:false});
+      const modifiedPreview = previewImport('admin@test.invalid', modified);
+      assert.deepEqual(modifiedPreview.errors, []);
+      assert.ok(modifiedPreview.records.every(row => row.status === 'updated'));
+      assert.deepEqual(modifiedPreview.records[1].fields.find(change => change.field === 'suggested_package_cost'),
+        { field:'suggested_package_cost', before:4800, after:5200 });
+      const update = commitImport('admin@test.invalid', modified, '4'.repeat(64));
+      assert.deepEqual([update.updated_articles,update.updated_presentations,update.updated_menu_associations], [1,1,1]);
+      assert.ok(previewImport('admin@test.invalid', modified).records.every(record => record.status === 'unchanged'));
+      const staleConfirmation = `select public.inventory_write_with_realtime('${randomUUID()}',${quote(JSON.stringify(modified))},'import','${'5'.repeat(64)}',${quote(JSON.stringify(modifiedPreview))});`;
+      fails(login('admin@test.invalid') + staleConfirmation, 'después de la vista previa');
 
       const invalidUnit = structuredClone(payload); invalidUnit.articles[0].code='IMPORT_QUESO';invalidUnit.articles[0].name='Queso importado';invalidUnit.articles[0].base_unit='gram';invalidUnit.presentations[0].item_code='IMPORT_QUESO';invalidUnit.presentations[0].content_unit='unit';invalidUnit.menu_consumption=[];
       assert.ok(previewImport('admin@test.invalid', invalidUnit).errors.some((value) => value.includes('no se aplican conversiones')));
@@ -797,7 +819,7 @@ test('PostgreSQL aislado: inventario, permisos, conversiones, POS e idempotencia
       assert.equal(sql("select current_quantity from public.inventory_item_valuations v join public.inventory_items i on i.id=v.item_id where i.import_code='IMPORT_CERO';"),'0.000');
     });
 
-    await t.test('Excel maestro exporta configuración y acepta solo altas incrementales', () => {
+    await t.test('Excel maestro actualiza configuración y conserva los tres comportamientos de receta', () => {
       const XLSX = require('xlsx');
       const { createInventoryConfigurationWorkbook, parseInventoryWorkbook } = require('./inventory-workbook-test-helper.cjs');
       const admin = 'admin@test.invalid';
@@ -813,7 +835,8 @@ test('PostgreSQL aislado: inventario, permisos, conversiones, POS e idempotencia
       const component = {item_id: item.id, quantity_base: 2, controls_inventory: true};
       command(admin, {action:'save_recipe',menu_item_source_key:'qa::agua::1', components:[component]});
       const extra = command(admin, {action:'save_item',name:'Extra QA maestro',areas:['bar'],base_unit:'gram'});
-      command(admin, {action:'save_recipe',menu_item_source_key:'qa::mixta::1', components:[component,{item_id:extra.id, controls_inventory:false}]});
+      const costOnly = command(admin, {action:'save_item',name:'Costo QA maestro',areas:['bar'],base_unit:'gram'});
+      command(admin, {action:'save_recipe',menu_item_source_key:'qa::mixta::1', components:[component,{item_id:extra.id, controls_inventory:false},{item_id:costOnly.id, quantity_base:7, controls_inventory:false}]});
       fails(login('bar@test.invalid') + 'select public.inventory_export_configuration();', 'Solo administraci');
 
       const original = exportConfig();
@@ -822,8 +845,13 @@ test('PostgreSQL aislado: inventario, permisos, conversiones, POS e idempotencia
       assert.ok(sheetRows('Articulos').every(row => row.existencia_inicial == null && row.costo_unitario_inicial == null));
       assert.equal(sheetRows('Presentaciones').find(row => row.codigo_articulo === code).costo_sugerido, 5500);
       assert.equal(sheetRows('ConsumoMenu').filter(row => row.producto_menu === 'qa::agua::1').length, 1);
-      assert.ok(!sheetRows('ConsumoMenu').some(row => row.producto_menu === 'qa::mixta::1'));
-      assert.ok(sheetRows('Pendientes').some(row => row.articulo_relacion === 'qa::mixta::1'));
+      const mixed = sheetRows('ConsumoMenu').filter(row => row.producto_menu === 'qa::mixta::1');
+      assert.equal(mixed.length, 3);
+      assert.equal(mixed.find(row => row.codigo_articulo === code).descontar_inventario, 'Sí');
+      assert.equal(mixed.find(row => row.codigo_articulo === costOnly.import_code).cantidad_base, 7);
+      assert.equal(mixed.find(row => row.codigo_articulo === costOnly.import_code).descontar_inventario, 'No');
+      assert.equal(mixed.find(row => row.codigo_articulo === extra.import_code).descontar_inventario, 'No');
+      assert.equal(mixed.find(row => row.codigo_articulo === extra.import_code).cantidad_base, undefined);
       const serialize = () => XLSX.write(book, {type:'buffer', bookType:'xlsx'});
       function importBook() {
         const buffer = serialize();
@@ -840,7 +868,7 @@ test('PostgreSQL aislado: inventario, permisos, conversiones, POS e idempotencia
       assert.deepEqual(exportConfig(), original);
       XLSX.utils.sheet_add_aoa(book.Sheets.Articulos, [['MAESTRO_NUEVO','Artículo maestro nuevo','bar','unidad','operativo',null,null,1,2,'QA','No']], {origin:-1});
       XLSX.utils.sheet_add_aoa(book.Sheets.Presentaciones, [['MAESTRO_NUEVO','Bolsa QA',3,'unidad',123,'QA','No']], {origin:-1});
-      XLSX.utils.sheet_add_aoa(book.Sheets.ConsumoMenu, [['qa::agua::1',extra.import_code,4,'gramo','parcial']], {origin:-1});
+      XLSX.utils.sheet_add_aoa(book.Sheets.ConsumoMenu, [['qa::agua::1',extra.import_code,4,'gramo','parcial','Sí']], {origin:-1});
       const extended = importBook();
       assert.deepEqual([extended.created_articles, extended.created_presentations, extended.created_menu_associations, extended.created_initial_counts], [1,1,1,0]);
       const after = exportConfig();
@@ -852,11 +880,18 @@ test('PostgreSQL aislado: inventario, permisos, conversiones, POS e idempotencia
       assert.deepEqual(previewImport(admin, parsed.payload).errors, []);
       const incomplete = structuredClone(parsed.payload);
       incomplete.menu_consumption = incomplete.menu_consumption.filter(row => row.item_code !== code);
-      assert.ok(previewImport(admin, incomplete).errors.some(error => error.includes('Conflicto en receta')));
+      assert.deepEqual(previewImport(admin, incomplete).errors, []);
+      commitImport(admin, incomplete, '6'.repeat(64));
+      assert.deepEqual(exportConfig(), after);
       const added = parsed.payload.articles.find(a => a.code === 'MAESTRO_NUEVO');
       added.active = true;
-      assert.throws(() => commitImport(admin, parsed.payload, 'c'.repeat(64)), /conflictos/);
-      assert.deepEqual(exportConfig(), after);
+      assert.equal(commitImport(admin, parsed.payload, 'c'.repeat(64)).updated_articles, 1);
+      assert.equal(exportConfig().articles.find(a => a.code === 'MAESTRO_NUEVO').active, true);
+      const protectedUnit = { articles: [{...parsed.payload.articles.find(a => a.code === code), base_unit:'gram'}], presentations:[], menu_consumption:[] };
+      assert.ok(previewImport(admin, protectedUnit).errors.some(error => error.includes('unidad base')));
+      const operational = structuredClone(protectedUnit);
+      Object.assign(operational.articles[0], {base_unit:'unit',usage_type:'operational'});
+      assert.ok(previewImport(admin, operational).errors.some(error => error.includes('receta activa')));
       added.active = false;
       added.initial_quantity = 1;
       assert.throws(() => commitImport(admin, parsed.payload, 'd'.repeat(64)), /conflictos/);

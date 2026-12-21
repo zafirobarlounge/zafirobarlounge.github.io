@@ -14,14 +14,14 @@ Ruta: `/admin/inventory`. La navegación **Existencias y solicitudes** también 
 
 En **Configuración** solo administración puede descargar la plantilla e importar un archivo `.xlsx`. El formato exacto es:
 
-- `Articulos`: `codigo`, `nombre`, `area`, `unidad_base`, `existencia_inicial`, `costo_unitario_inicial`, `minimo`, `objetivo`, `observaciones`.
-- `Presentaciones`: `codigo_articulo`, `presentacion`, `contenido`, `unidad`, `costo_sugerido`, `observaciones`.
-- `ConsumoMenu`: `producto_menu`, `codigo_articulo`, `cantidad_base`, `unidad`, `tipo_control`.
+- `Articulos` incluye `codigo`, `nombre`, `area`, `unidad_base`, `tipo_uso`, `existencia_inicial`, `costo_unitario_inicial`, `minimo`, `objetivo`, `observaciones` y `activo`.
+- `Presentaciones` incluye `codigo_articulo`, `presentacion`, `contenido`, `unidad`, `costo_sugerido`, `observaciones` y `activo`.
+- `ConsumoMenu` incluye `producto_menu`, `codigo_articulo`, `cantidad_base`, `unidad`, `tipo_control` y `descontar_inventario`.
 - `Pendientes`: `articulo_relacion`, `dato_faltante`, `motivo`; es informativa y no se importa.
 
-Los valores admitidos en el Excel son `unidad`, `gramo`, `mililitro`; las áreas son `barra`, `cocina`, `ambas`; `tipo_control` es `parcial`. `producto_menu` debe ser la clave estable exacta de `menu_items`, por ejemplo `comida::quesadilla-zafiro::1`. Una celda numérica vacía se conserva como desconocida y nunca se convierte a cero.
+Las unidades admitidas son `unidad`, `gramo` y `mililitro`. Las áreas se identifican por su código o nombre en el inventario. `producto_menu` debe contener la clave estable exacta de `menu_items`. Los archivos anteriores sin `descontar_inventario` se interpretan como `Sí`. Con `Sí`, la cantidad debe ser positiva y se usa para calcular el costo y descontar existencias. Con `No`, una cantidad positiva solo calcula costo y una cantidad vacía describe el componente. El Excel de configuración se exporta con las dos columnas de conteo inicial vacías.
 
-La vista previa local valida hojas, columnas, duplicados y unidades. La vista previa del servidor clasifica registros nuevos y existentes y detecta conflictos. Confirmar ejecuta una sola transacción auditada e idempotente. El archivo revisable de Zafiro está en `data/zafiro-inventory-initial.xlsx`; no se carga automáticamente.
+La vista previa clasifica registros nuevos, actualizados y sin cambios. En los registros actualizados muestra los valores anteriores y nuevos. Confirmar ejecuta una transacción auditada e idempotente que aplica las filas incluidas en el archivo. El archivo revisable de Zafiro está en `data/zafiro-inventory-initial.xlsx`.
 
 ## Caja
 
