@@ -31,9 +31,10 @@ export interface InventoryImportPresentation {
 export interface InventoryImportMenuConsumption {
   menu_item_source_key: string;
   item_code: string;
-  quantity_base: number;
+  quantity_base: number | null;
+  controls_inventory?: boolean;
   unit: ImportUnit;
-  control_mode: 'partial';
+  control_mode: 'partial' | 'complete';
 }
 
 export interface InventoryImportPayload {
@@ -50,9 +51,9 @@ export interface ParsedInventoryImport {
 }
 
 export const inventoryImportHeaders = {
-  Articulos: ['codigo', 'nombre', 'area', 'unidad_base', 'tipo_uso', 'existencia_inicial', 'costo_unitario_inicial', 'minimo', 'objetivo', 'observaciones'],
-  Presentaciones: ['codigo_articulo', 'presentacion', 'contenido', 'unidad', 'costo_sugerido', 'observaciones'],
-  ConsumoMenu: ['producto_menu', 'codigo_articulo', 'cantidad_base', 'unidad', 'tipo_control'],
+  Articulos: ['codigo', 'nombre', 'area', 'unidad_base', 'tipo_uso', 'existencia_inicial', 'costo_unitario_inicial', 'minimo', 'objetivo', 'observaciones', 'activo'],
+  Presentaciones: ['codigo_articulo', 'presentacion', 'contenido', 'unidad', 'costo_sugerido', 'observaciones', 'activo'],
+  ConsumoMenu: ['producto_menu', 'codigo_articulo', 'cantidad_base', 'unidad', 'tipo_control', 'descontar_inventario'],
   Pendientes: ['articulo_relacion', 'dato_faltante', 'motivo'],
 } as const;
 
@@ -82,7 +83,8 @@ function activeState(row: Record<string, unknown>, prefix: string, errors: strin
   // Preserve the payload of older files for fingerprint-based retries.
   if (!('activo' in row)) return {};
   const value = text(row.activo).toLowerCase();
-  if (['', 'sí', 'si', 'true', 'verdadero', '1'].includes(value)) return { active: true };
+  if (!value) return {};
+  if (['sí', 'si', 'true', 'verdadero', '1'].includes(value)) return { active: true };
   if (['no', 'false', 'falso', '0'].includes(value)) return { active: false };
   errors.push(`${prefix}: activo debe ser Sí o No.`);
   return {};
@@ -101,7 +103,8 @@ function rows(workbook: XLSX.WorkBook, sheetName: keyof typeof inventoryImportHe
   const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: null, raw: true });
   const headers = (matrix[0] ?? []).map((value) => text(value));
   const expected = inventoryImportHeaders[sheetName];
-  const missing = expected.filter((column) => column !== 'tipo_uso' && !headers.includes(column));
+  const optionalColumns = ['tipo_uso', 'activo', 'descontar_inventario'];
+  const missing = expected.filter((column) => !optionalColumns.includes(column) && !headers.includes(column));
   if (missing.length) errors.push(`${sheetName}: faltan columnas ${missing.join(', ')}.`);
   return matrix.slice(1).map((values) => Object.fromEntries(headers.map((header, index) => [header, values[index]])))
     .filter((row) => Object.values(row).some((value) => text(value) !== ''));
@@ -154,8 +157,7 @@ export function parseInventoryWorkbook(input: ArrayBuffer | Uint8Array): ParsedI
     if (cost != null && cost < 0) errors.push(`${prefix}: costo_sugerido no puede ser negativo.`);
     if (!unit) errors.push(`${prefix}: unidad inválida.`);
     const article = articleByCode.get(itemCode);
-    if (!article) errors.push(`${prefix}: no existe el artículo ${itemCode} en el archivo.`);
-    else if (unit && article.base_unit !== unit) errors.push(`${prefix}: ${text(row.unidad)} no coincide con la unidad base de ${itemCode}; no se hacen conversiones automáticas.`);
+    if (article && unit && article.base_unit !== unit) errors.push(`${prefix}: ${text(row.unidad)} no coincide con la unidad base de ${itemCode}; no se hacen conversiones automáticas.`);
     return { item_code: itemCode, name, content_per_package: content ?? 0, content_unit: unit ?? 'unit', suggested_package_cost: cost, notes: notes(row.observaciones), ...activeState(row, prefix, errors) };
   });
 
@@ -165,16 +167,19 @@ export function parseInventoryWorkbook(input: ArrayBuffer | Uint8Array): ParsedI
     const quantity = optionalNumber(row.cantidad_base, `${prefix}, cantidad_base`, errors);
     const unit = units[text(row.unidad).toLowerCase()];
     const mode = text(row.tipo_control).toLowerCase();
+    const discount = text(row.descontar_inventario).toLowerCase();
+    const controlsInventory = discount !== 'no';
+    if ('descontar_inventario' in row && !['sí', 'si', 'no'].includes(discount)) errors.push(`${prefix}: descontar_inventario debe ser Sí o No.`);
     if (!sourceKey || !sourceKey.includes('::')) errors.push(`${prefix}: producto_menu debe contener la clave estable exacta, no un nombre libre.`);
-    if (!itemCode || quantity == null) errors.push(`${prefix}: artículo y cantidad_base son obligatorios.`);
+    if (!itemCode) errors.push(`${prefix}: el artículo es obligatorio.`);
+    if (controlsInventory && quantity == null) errors.push(`${prefix}: cantidad_base es obligatoria si se descuenta inventario.`);
     if (quantity != null && quantity <= 0) errors.push(`${prefix}: cantidad_base debe ser mayor que cero.`);
     if (!unit) errors.push(`${prefix}: unidad inválida.`);
-    if (mode !== 'parcial') errors.push(`${prefix}: tipo_control debe ser parcial.`);
+    if (mode !== 'parcial' && mode !== 'completo') errors.push(`${prefix}: tipo_control debe ser parcial o completo.`);
     const article = articleByCode.get(itemCode);
-    if (!article) errors.push(`${prefix}: no existe el artículo ${itemCode} en el archivo.`);
-    else if (article.usage_type === 'operational') errors.push(`${prefix}: el artículo ${itemCode} es operativo y no puede asociarse al consumo del menú.`);
-    else if (unit && article.base_unit !== unit) errors.push(`${prefix}: ${text(row.unidad)} no coincide con la unidad base de ${itemCode}; tajadas, tiras, hojas y rodajas requieren conversión explícita.`);
-    return { menu_item_source_key: sourceKey, item_code: itemCode, quantity_base: quantity ?? 0, unit: unit ?? 'unit', control_mode: 'partial' };
+    if (article?.usage_type === 'operational') errors.push(`${prefix}: el artículo ${itemCode} es operativo y no puede asociarse al consumo del menú.`);
+    if (article && unit && article.base_unit !== unit) errors.push(`${prefix}: ${text(row.unidad)} no coincide con la unidad base de ${itemCode}; tajadas, tiras, hojas y rodajas requieren conversión explícita.`);
+    return { menu_item_source_key: sourceKey, item_code: itemCode, quantity_base: quantity, unit: unit ?? 'unit', control_mode: mode === 'completo' ? 'complete' : 'partial', ...('descontar_inventario' in row ? { controls_inventory: controlsInventory } : {}) };
   });
 
   const duplicates = <T>(values: T[], makeKey: (value: T) => string, label: string) => {
@@ -220,9 +225,6 @@ export function createInventoryConfigurationWorkbook(config: InventoryConfigurat
   book.Workbook = { Names: [{ Name: configurationMarker, Ref: 'Articulos!$A$1' }] };
   const append = (sheet: keyof typeof inventoryImportHeaders, values: (string | number | null)[]) =>
     XLSX.utils.sheet_add_aoa(book.Sheets[sheet], [values], { origin: -1 });
-  for (const sheet of ['Articulos', 'Presentaciones'] as const) {
-    XLSX.utils.sheet_add_aoa(book.Sheets[sheet], [['activo']], { origin: { r: 0, c: inventoryImportHeaders[sheet].length } });
-  }
   const labels: Record<ImportUnit, string> = { unit: 'unidad', gram: 'gramo', milliliter: 'mililitro' };
   for (const area of config.custom_areas) {
     append('Pendientes', [area.code, area.name,
@@ -254,22 +256,19 @@ export function createInventoryConfigurationWorkbook(config: InventoryConfigurat
   for (const recipe of config.recipes) {
     const product = recipe.menu_item_source_key;
     const reasons: string[] = [];
-    if (recipe.control_mode !== 'partial') reasons.push('el tipo de control no es parcial');
     if (!product.includes('::') || product !== product.trim()) reasons.push('la clave de menú no es compatible');
     if (!recipe.components.length) reasons.push('no tiene componentes activos');
     if (reasons.length) {
       append('Pendientes', [product, 'Receta', `Receta omitida: ${reasons.join(', ')}.`]);
       continue;
     }
-    const rows: (string | number)[][] = [];
+    const rows: (string | number | null)[][] = [];
     for (const c of recipe.components) {
       const item = articles.get(c.item_code);
       if (!item || item.usage_type !== 'consumable' || !item.areas.some((area) => area === 'bar' || area === 'kitchen')) {
         append('Pendientes', [product, c.item_code, 'Receta omitida. El artículo no se puede importar como consumible de Barra o Cocina.']);
-      } else if (!c.controls_inventory || c.quantity_base == null || c.quantity_base <= 0) {
-        append('Pendientes', [product, c.item_code, 'Receta omitida. El componente carece de descuento automático o de una cantidad positiva.']);
       } else {
-        rows.push([product, c.item_code, c.quantity_base, labels[item.base_unit], 'parcial']);
+        rows.push([product, c.item_code, c.quantity_base, labels[item.base_unit], recipe.control_mode === 'complete' ? 'completo' : 'parcial', c.controls_inventory ? 'Sí' : 'No']);
       }
     }
     if (rows.length === recipe.components.length) {

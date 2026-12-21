@@ -161,7 +161,7 @@ test('todos los selectores filtrados excluyen el articulo anterior y seleccionan
   assert.equal(empty.selectedItemId, '');
   const view = readFileSync('src/admin/inventory/AdminInventoryView.tsx', 'utf8');
   assert.doesNotMatch(view, /selected&&!matching|item&&!matchingTracked/);
-  assert.ok((view.match(/getInventoryItemSearchSelection/g) ?? []).length >= 8);
+  assert.match(view, /const selectedItemAvailable = selection\.options\.some/);
   assert.ok((view.match(/Sin artículos coincidentes/g) ?? []).length >= 3);
   assert.match(readFileSync('src/admin/inventory/InventoryPurchaseLinesEditor.tsx','utf8'), /presentationId: presentation\?\.id \?\? 'base'/);
 });
@@ -327,8 +327,10 @@ test('configuración permite eliminar únicamente registros sin uso mediante RPC
   const view = readFileSync('src/admin/inventory/AdminInventoryView.tsx', 'utf8');
   const repository = readFileSync('src/admin/inventory/inventory.repository.ts', 'utf8');
   const migration = readFileSync('supabase/migrations/202609290016_inventory_safe_configuration_delete.sql', 'utf8');
+  const realtimeMigration = readFileSync('supabase/migrations/20261221035315_inventory_management_improvements.sql', 'utf8');
   for (const label of ['Eliminar artículo','Eliminar presentación','Eliminar área']) assert.match(view,new RegExp(label));
-  assert.match(repository,/inventory_delete_configuration/);
+  assert.match(repository,/inventory_write_with_realtime/);
+  assert.match(realtimeMigration,/when 'delete' then result := public\.inventory_delete_configuration/);
   assert.match(migration,/not public\.inventory_can_configure\(\)/);
   assert.match(migration,/tiene configuración o historial/);
   assert.match(migration,/presentación ya tiene historial/);
@@ -422,13 +424,13 @@ test('mensajes operativos de inventario vencen y las validaciones permanecen vis
 test('importador XLSX se limita a configuración administrativa y exige vista previa', () => {
   const view = readFileSync('src/admin/inventory/AdminInventoryView.tsx', 'utf8');
   const repository = readFileSync('src/admin/inventory/inventory.repository.ts', 'utf8');
-  const migration = readFileSync('supabase/migrations/202609280007_inventory_initial_import.sql', 'utf8');
+  const migration = readFileSync('supabase/migrations/20261221035315_inventory_management_improvements.sql', 'utf8');
   assert.match(view, /Descargar plantilla/);
   assert.match(view, /Importar inventario/);
   assert.match(view, /previewInventoryImport/);
   assert.match(view, /Confirmar importación/);
   assert.match(repository, /inventory_import_preview/);
-  assert.match(repository, /inventory_import_commit/);
+  assert.match(migration, /when 'import' then result := public\.inventory_import_commit/);
   assert.match(migration, /inventory_can_configure\(\)/);
   assert.match(migration, /inventory_import_batches/);
   assert.match(migration, /pg_advisory_xact_lock\(9272026,7\)/);
@@ -737,33 +739,43 @@ test('Realtime de inventario agrupa eventos, actualiza ambos clientes y limpia s
   vm.runInNewContext(compile('src/admin/inventory/inventory.repository.ts'),repositoryContext);
   const batches={pos:[],inventory:[]};
   const stopPos=repositoryContext.exports.subscribeToInventoryRealtime((kinds)=>batches.pos.push(Array.from(kinds)),5);
-  const stopInventory=repositoryContext.exports.subscribeToInventoryRealtime((kinds)=>batches.inventory.push(Array.from(kinds)),5);
+  const remoteChanges=[];
+  const stopInventory=repositoryContext.exports.subscribeToInventoryRealtime((kinds,changes)=>{
+    batches.inventory.push(Array.from(kinds));
+    remoteChanges.push(...changes.map(({kind,scope})=>[kind,scope]));
+  },5,{ignoreRequest:(id)=>id==='local-request',onReconnect:()=>{}});
   for(const channel of channels){
     const emit=channel.handlers[0].handler;
     emit({new:{event_kind:'movement'}});emit({new:{event_kind:'movement'}});emit({new:{event_kind:'submission'}});
   }
   await new Promise((resolve)=>setTimeout(resolve,20));
   assert.deepEqual(batches,{pos:[['movement','submission']],inventory:[['movement','submission']]});
+  for (const request_id of ['local-request','another-device']) {
+    channels[1].handlers[0].handler({new:{event_kind:'configuration',change_scope:'recipes',request_id}});
+  }
+  await new Promise((resolve)=>setTimeout(resolve,20));
+  assert.deepEqual(remoteChanges,[['movement',''],['submission',''],['configuration','recipes']]);
   stopPos();stopInventory();
   for(const channel of channels)channel.handlers[0].handler({new:{event_kind:'receipt'}});
   await new Promise((resolve)=>setTimeout(resolve,10));
   assert.equal(removals,2);
-  assert.deepEqual(batches,{pos:[['movement','submission']],inventory:[['movement','submission']]});
+  assert.deepEqual(batches,{pos:[['movement','submission']],inventory:[['movement','submission'],['configuration']]});
 });
 
 test('POS e Inventario refrescan modelos ligeros y operaciones locales sin reemplazar realtime de pedidos', () => {
   const pos=readFileSync('src/admin/AdminPosView.tsx','utf8');
   const admin=readFileSync('src/admin/inventory/AdminInventoryView.tsx','utf8');
+  const data=readFileSync('src/admin/inventory/useAdminInventoryData.ts','utf8');
   const area=readFileSync('src/admin/inventory/AreaInventoryPanel.tsx','utf8');
   const migration=readFileSync('supabase/migrations/202609290020_inventory_realtime_signal.sql','utf8');
   assert.match(pos,/subscribeToInventoryRealtime\(\(\)=>\{void refreshPosInventoryReadModels\(\);\}\)/);
   assert.match(pos,/subscribeToPosRealtime\(/);
   assert.ok((pos.match(/void refreshPosInventoryReadModels\(\)/g)??[]).length>=4);
   assert.match(pos,/<AreaInventoryPanel area="bar" refreshVersion=\{inventoryRefreshVersion\}/);
-  assert.match(admin,/subscribeToInventoryRealtime\(\(kinds\)=>/);
-  assert.match(admin,/refreshRef\.current\(true,true\)/);
-  assert.match(admin,/refreshSections\(\); await refresh\(true\)/);
-  assert.match(admin,/refreshVersion=\{sectionRefreshVersions\.history\}/);
+  assert.match(data,/subscribeToInventoryRealtime\(\(_, changes\) => refresh\(changes\)/);
+  assert.match(data,/loadInventorySections\(sections\)/);
+  assert.match(admin,/refresh\(changes\)/);
+  assert.match(admin,/refreshVersion=\{versions\.history\}/);
   assert.match(area,/if\(expanded\)void refresh\(true\)/);
   assert.match(migration,/create table public\.inventory_realtime_events/);
   assert.match(migration,/alter publication supabase_realtime add table public\.inventory_realtime_events/);
