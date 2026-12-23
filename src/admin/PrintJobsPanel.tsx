@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { getSupabaseClient } from '../integrations/supabase/client';
 import { printPreparationTicket, type PreparationTicketSnapshot } from './posPrint';
+import { formatRecipeSelections } from '../shared/operations/recipeOptions';
 import { useModalScrollLock } from './useModalScrollLock';
 
 type Job = {
@@ -163,6 +164,7 @@ export function PrintJobsPanel({ active, actor }: { active: boolean; actor: stri
                       {job.ticket_snapshot.items.map((item) => (
                         <div key={item.id}>
                           <p className="text-ivory"><span className="mr-2 font-semibold text-cyanGlow">{item.quantity}×</span>{item.name}</p>
+                          {item.selections?.length ? <p className="mt-0.5 pl-6 text-xs text-mist">{formatRecipeSelections(item.selections)}</p> : null}
                           {item.notes ? <p className="mt-0.5 pl-6 text-xs text-mist">Observación: {item.notes}</p> : null}
                         </div>
                       ))}

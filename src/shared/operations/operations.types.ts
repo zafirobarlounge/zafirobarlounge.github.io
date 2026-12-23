@@ -1,3 +1,5 @@
+import type { RecipeOptionGroup, RecipeSelection } from './recipeOptions';
+
 export type TableStatus = 'available' | 'occupied' | 'reserved' | 'inactive';
 
 export type TableType = 'fixed' | 'temporary';
@@ -51,6 +53,7 @@ export interface PosTable {
 }
 
 export interface PosOrderItem {
+  recipeSelections?: RecipeSelection[];
   id: string;
   orderId: string;
   tableId?: string | null;
@@ -251,6 +254,7 @@ export interface PosState {
 }
 
 export interface PosProductOption {
+  recipeGroups?: RecipeOptionGroup[];
   id: string;
   slug: string;
   sourceKey: string;
@@ -271,6 +275,7 @@ export interface CreatePosTableInput {
 }
 
 export interface AddOrderItemInput {
+  optionCodes?: string[];
   menuItemSourceKey: string;
   notes?: string;
   productName: string;

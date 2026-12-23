@@ -91,6 +91,7 @@ export function useAdminInventoryData(allowed: boolean, onError: (message: strin
           const next = await loadInventorySections(sections);
           if (!active) return;
           for (const section of pending) delete next[section];
+          if (pending.has('recipes')) delete next.option_groups;
           setData((current) => ({ ...current, ...next }));
           available = true;
         } catch (reason) {

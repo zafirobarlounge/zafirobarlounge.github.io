@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const XLSX = require('xlsx');
 
-const { parseInventoryWorkbook, createInventoryTemplateWorkbook, createInventoryExportWorkbook, buildInventoryMenuRecipeRows } = require('./inventory-workbook-test-helper.cjs');
+const { parseInventoryWorkbook, createInventoryTemplateWorkbook, createInventoryExportWorkbook, buildInventoryMenuRecipeRows, recipeSelectionIsValid, recipeAdditionalPrice } = require('./inventory-workbook-test-helper.cjs');
 const headers = {
   Articulos: ['codigo','nombre','area','unidad_base','existencia_inicial','costo_unitario_inicial','minimo','objetivo','observaciones'],
   Presentaciones: ['codigo_articulo','presentacion','contenido','unidad','costo_sugerido','observaciones'],
@@ -26,7 +26,7 @@ test('exporta la configuración, la rentabilidad o ambas sin cambiar el contenid
   };
   const serialize = (book) => XLSX.write(book, { type:'buffer', bookType:'xlsx' });
   const configOnly = createInventoryExportWorkbook(config, null);
-  const configSheets = ['Articulos','Presentaciones','ConsumoMenu','Pendientes'];
+  const configSheets = ['Articulos','Presentaciones','ConsumoMenu','Pendientes','GruposOpciones','OpcionesMenu','ConsumoOpciones'];
   assert.deepEqual(Array.from(configOnly.SheetNames), configSheets);
   const parsedConfig = parseInventoryWorkbook(serialize(configOnly));
   assert.equal(parsedConfig.errors.length, 0);
@@ -69,8 +69,8 @@ test('RentabilidadMenu usa los cálculos de Consumo del menú, conserva precisi�
   const sheet = stored.Sheets.RentabilidadMenu;
   const values = XLSX.utils.sheet_to_json(sheet);
   assert.equal(values.length, products.length);
-  assert.equal(sheet['!autofilter'].ref, 'A1:L9');
-  assert.equal(sheet['!cols'].length, 12);
+  assert.equal(sheet['!autofilter'].ref, 'A1:M9');
+  assert.equal(sheet['!cols'].length, 13);
   for (const [index, row] of menuRows.entries()) {
     const excel = values[index];
     assert.equal(excel.Producto, row.name);
@@ -107,9 +107,9 @@ test('RentabilidadMenu usa los cálculos de Consumo del menú, conserva precisi�
   assert.equal(values[7]['Margen bruto (%)'], 1);
 });
 
-test('plantilla contiene las cuatro hojas y los encabezados exactos', () => {
+test('plantilla incluye las hojas de opciones y conserva los encabezados existentes', () => {
   const workbook = createInventoryTemplateWorkbook();
-  assert.deepEqual(Array.from(workbook.SheetNames), ['Articulos','Presentaciones','ConsumoMenu','Pendientes']);
+  assert.deepEqual(Array.from(workbook.SheetNames), ['Articulos','Presentaciones','ConsumoMenu','Pendientes','GruposOpciones','OpcionesMenu','ConsumoOpciones']);
   assert.deepEqual(Array.from(XLSX.utils.sheet_to_json(workbook.Sheets.Articulos, { header: 1 })[0]), ['codigo','nombre','area','unidad_base','tipo_uso','existencia_inicial','costo_unitario_inicial','minimo','objetivo','observaciones','activo']);
   assert.deepEqual(Array.from(XLSX.utils.sheet_to_json(workbook.Sheets.ConsumoMenu, { header: 1 })[0]), [...headers.ConsumoMenu, 'descontar_inventario']);
 });
@@ -226,4 +226,61 @@ test('normaliza áreas históricas y conserva nombres o combinaciones dinámicas
   const parsed = parseInventoryWorkbook(buffer);
   assert.deepEqual(Array.from(parsed.errors), []);
   assert.deepEqual(Array.from(parsed.payload.articles, (article) => article.area), ['bar','kitchen','both','Operación general','bar+Operación general']);
+});
+
+test('exporta cada combinación válida y recupera sus opciones de configuración', () => {
+  const sourceKey = 'menu::premium';
+  const article = {
+    code:'BASE', name:'Ingrediente', areas:['bar'], base_unit:'unit', usage_type:'consumable',
+    precision_scale:0, minimum_quantity:0, target_quantity:null, notes:'', active:true,
+  };
+  const optionGroups = [
+    { code:'BEVERAGE', min_selections:1, max_selections:1, name:'Bebida', options: ['A','B','C','D','E'] },
+    { code:'FLAVOR', min_selections:1, max_selections:1, name:'Sabor', options: ['MANGO','BERRIES'] },
+  ].map((group) => ({
+    ...group, menu_item_source_key:sourceKey, sort_order:0, active:true,
+    options: group.options.map((code, sort_order) => ({
+      code, group_code:group.code, name:code, sort_order, active:true,
+      additional_price:code==='E'?1000:0,
+      components:code==='MANGO'?[{ option_code:code,item_id:'base',quantity_base:2,controls_inventory:false }]:[],
+    })),
+  }));
+  const menu = [
+    { source_key:sourceKey,name:'Premium',price:21000,tipo:'Bebida',preparation_area:'Barra',visible:true,disponible:true },
+    { source_key:'menu::classic',name:'Clásica',price:13000,tipo:'Bebida',preparation_area:'Barra',visible:true,disponible:true },
+  ];
+  const fixed = [{ menu_item_source_key:sourceKey, quantity_base:1, tracked_component_cost:500, active:true, item_id:'base' }];
+  const items = [{ id:'base',name:article.name,base_unit:'unit',last_unit_cost:500,suggested_package_cost:9999 }];
+  const profitability = buildInventoryMenuRecipeRows(menu,fixed,items,optionGroups);
+  assert.equal(profitability.length,11);
+  const premium = profitability.filter((row) => row.source_key===sourceKey);
+  assert.equal(new Set(premium.map((row) => row.selections.map((option) => option.option_code).join('+'))).size,10);
+  assert.equal(premium.find((row) => row.selections.map((option) => option.option_code).join('+')==='E+MANGO').price,22000);
+  assert.equal(premium.find((row) => row.selections.some((option) => option.option_code==='MANGO')).calculated_cost,1500);
+  assert.equal(profitability[10].selections,undefined);
+  assert.equal(recipeSelectionIsValid(optionGroups,['A']),false);
+  assert.equal(recipeSelectionIsValid(optionGroups,['MANGO','MANGO']),false);
+  assert.equal(recipeSelectionIsValid(optionGroups,['E','MANGO']),true);
+  assert.equal(recipeAdditionalPrice(optionGroups,['E','MANGO']),1000);
+  const optionalGroup = { ...optionGroups[1], min_selections:0, max_selections:2 };
+  const multi = buildInventoryMenuRecipeRows(menu.slice(0,1),fixed,items,[optionGroups[0],optionalGroup]);
+  assert.equal(multi.length,20);
+  const config = {
+    custom_areas:[], articles:[article], presentations:[], recipes:[],
+    option_groups:optionGroups.map(({ options, ...group })=>group),
+    menu_options:optionGroups.flatMap((group)=>group.options.map(({ components, ...option })=>option)),
+    option_consumption:[{ option_code:'MANGO',item_code:article.code,unit:'unit',quantity_base:2,controls_inventory:false }],
+  };
+  const workbook = createInventoryExportWorkbook(config,profitability);
+  const rows = XLSX.utils.sheet_to_json(workbook.Sheets.RentabilidadMenu);
+  assert.equal(rows[8]['Opciones seleccionadas'],'E · MANGO');
+  assert.equal(rows[8]['Utilidad bruta'],20500);
+  const parsed = parseInventoryWorkbook(XLSX.write(workbook,{type:'buffer',bookType:'xlsx'}));
+  assert.deepEqual(Array.from(parsed.errors),[]);
+  assert.equal(parsed.payload.option_groups.length,2);
+  assert.equal(parsed.payload.menu_options.length,7);
+  assert.deepEqual(JSON.parse(JSON.stringify(parsed.payload.option_consumption)),config.option_consumption);
+  XLSX.utils.sheet_add_aoa(workbook.Sheets.OpcionesMenu,[['BEVERAGE','A','Duplicada',0,1,'Sí']],{origin:-1});
+  const invalid = parseInventoryWorkbook(XLSX.write(workbook,{type:'buffer',bookType:'xlsx'}));
+  assert.match(invalid.errors.join(' '),/duplicado: A/);
 });

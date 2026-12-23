@@ -36,7 +36,9 @@ test('session closing alert uses the next Colombian 6am cutoff and disappears on
 test('POS vende productos disponibles aunque no estén visibles en la web', () => {
   const repository = readFileSync(path.join(root, repositoryPath), 'utf8');
   const loader = repository.match(/export async function loadPosProductOptionsFromSupabase\(\)[\s\S]*?\r?\n}\r?\n/)[0];
-  assert.match(loader, /rpc\('pos_product_options'/);
+  assert.match(loader, /rpc\('pos_products_with_recipe_options'/);
+  const migration = readFileSync(path.join(root, 'supabase/migrations/20261222235532_inventory_recipe_options.sql'), 'utf8');
+  assert.match(migration, /from public\.pos_product_options\(\) p/);
   assert.doesNotMatch(loader, /menu_items_public|visible/);
 });
 
@@ -1145,6 +1147,7 @@ test('first add waits for an empty table to load and saves once despite duplicat
     tableContextEventsRef: { current: [] }, isPosTableContextValid: repo.isPosTableContextValid,
     isLineQuantityValid: true, parsedLineQuantity: 1, addItemMode: 'menu', replaceTargetItemId: null,
     selectedProduct: { sourceKey: null, name: 'Producto', slug: 'producto', type: 'comida', price: 12345 },
+    recipeGroups: [], selectedRecipeCodes: [], setRecipeSelection() {},
     lineNotes: 'Persisted notes', pendingOrderItemFocusRef: { current: null },
     setIsSavingLineItem(value) { context.saving = value; },
     setErrorMessage() {}, setPosState() {}, setLineNotes() {}, setLineQuantity() {},

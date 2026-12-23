@@ -1,3 +1,4 @@
+import type { RecipeOptionGroup, RecipeSelection } from '../../shared/operations/recipeOptions';
 import type { RealtimeChannel, RealtimePostgresChangesPayload, REALTIME_SUBSCRIBE_STATES } from '@supabase/supabase-js';
 import type {
   AddCustomOrderItemInput,
@@ -219,11 +220,12 @@ export async function openSalesSessionInSupabase(_actor: PosActorContext, _notes
 
 export async function loadPosProductOptionsFromSupabase() {
   const supabase = getSupabaseClient();
-  const { data, error } = await supabase.rpc('pos_product_options' as never);
+  const { data, error } = await supabase.rpc('pos_products_with_recipe_options' as never);
 
   throwIfError(error, 'No fue posible cargar el catalogo operativo para POS');
 
-  return ((data ?? []) as unknown as MenuItemPublicRow[]).map(mapMenuItemPublicRow);
+  return ((data ?? []) as unknown as (MenuItemPublicRow & { recipe_groups?: RecipeOptionGroup[] })[])
+    .map((row) => ({ ...mapMenuItemPublicRow(row), recipeGroups: row.recipe_groups ?? [] }));
 }
 
 export async function updatePosOperationalFlowSettingsInSupabase(input: UpdatePosOperationalFlowSettingsInput, actor: PosActorContext) {
@@ -669,6 +671,20 @@ export async function addItemsToTableInSupabase(
   const returnedItems: PosOrderItem[] = [];
 
   for (const item of items) {
+    if (item.optionCodes) {
+      const { data, error } = await supabase.rpc('pos_add_recipe_item' as never, {
+        p_order_id: order.id, p_product_key: item.menuItemSourceKey, p_quantity: item.quantity,
+        p_notes: item.notes ?? '', p_option_codes: item.optionCodes,
+      } as never);
+      throwIfError(error, 'No fue posible agregar el producto con opciones');
+      const saved = mapPosOrderItemRow(data as unknown as PosOrderItemRow);
+      returnedItems.push(saved);
+      const index = currentItems.findIndex((entry) => entry.id === saved.id);
+      if (index < 0) currentItems.push(saved);
+      else currentItems[index] = saved;
+      continue;
+    }
+
     const draftFields = {
       menuItemSourceKey: item.menuItemSourceKey,
       notes: item.notes?.trim() ?? '',
@@ -912,6 +928,20 @@ export async function replaceOrderItemInSupabase(
 
   const supabase = getSupabaseClient();
   const now = new Date().toISOString();
+  if (replacement.optionCodes || originalItem.recipeSelections) {
+    const { data, error } = await supabase.rpc('pos_replace_recipe_item' as never, {
+      p_item_id: itemId, p_product_key: replacement.menuItemSourceKey, p_quantity: replacement.quantity,
+      p_notes: replacement.notes ?? '', p_option_codes: replacement.optionCodes ?? null, p_reason: replacement.reason,
+    } as never);
+    throwIfError(error, 'No fue posible reemplazar la línea');
+    const result = data as unknown as { original: PosOrderItemRow; replacement: PosOrderItemRow };
+    await reconcileOrderState(originalItem.orderId, actor.email);
+    await insertPosLog({
+      actor, afterData: result, beforeData: originalItem, eventType: 'item_replaced',
+      notes: replacement.reason, orderId: originalItem.orderId, orderItemId: result.replacement.id,
+    });
+    return mapPosOrderItemRow(result.replacement);
+  }
   const replacementOperationalStatus = originalItem.operationalStatus === 'draft' ? 'draft' : originalItem.operationalStatus;
 
   const { data: cancelledOriginal, error: cancelError } = await supabase
@@ -982,6 +1012,19 @@ export async function cancelOrderItemInSupabase(itemId: string, reason: string, 
 
   const supabase = getSupabaseClient();
   const now = new Date().toISOString();
+  if (currentItem.recipeSelections) {
+    const { data, error } = await supabase.rpc('pos_cancel_recipe_unit' as never, {
+      p_item_id: itemId, p_expected_quantity: currentItem.quantity,
+      p_expected_updated_at: currentItem.updatedAt, p_reason: reason,
+    } as never);
+    throwIfError(error, 'No fue posible cancelar la unidad');
+    await reconcileOrderState(currentItem.orderId, actor.email);
+    await insertPosLog({
+      actor, afterData: data, beforeData: currentItem, eventType: 'item_cancelled',
+      notes: reason.trim(), orderId: currentItem.orderId, orderItemId: currentItem.id,
+    });
+    return (data as unknown as PosOrderItemRow[]).map(mapPosOrderItemRow);
+  }
   if (currentItem.quantity > 1) {
     const remainingQuantity = currentItem.quantity - 1;
     const { data: activeLine, error: activeError } = await supabase.from('pos_order_items')
@@ -2232,6 +2275,7 @@ function isMergeableDraftOrderItem(
     item.productName.trim().toLowerCase() === fields.productName.trim().toLowerCase() &&
     item.productSlug.trim().toLowerCase() === fields.productSlug.trim().toLowerCase() &&
     item.unitPrice === fields.unitPrice &&
+    !item.recipeSelections &&
     (item.notes ?? '').trim() === fields.notes
   );
 }
@@ -2726,6 +2770,7 @@ function mapPosOrderItemRow(row: PosOrderItemRow): PosOrderItem {
     productSlug: row.product_slug,
     quantity: row.quantity,
     readyAt: row.ready_at,
+    recipeSelections: (row.recipe_snapshot as { selections?: RecipeSelection[] } | null)?.selections,
     replacementForItemId: row.replacement_for_item_id,
     sentAt: row.sent_at,
     serviceRound: row.service_round,

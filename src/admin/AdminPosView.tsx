@@ -1,3 +1,5 @@
+import { PosRecipeOptions } from './PosRecipeOptions';
+import { formatRecipeSelections, orderRecipeProductLabel, recipeSelectionIsValid, recipeSelectionKey, type RecipeSelection } from '../shared/operations/recipeOptions';
 import { Link } from 'react-router-dom';
 import { AdminCashView } from './cash/AdminCashView';
 import type { ReactNode } from 'react';
@@ -238,6 +240,7 @@ export function AdminPosView() {
   const [selectedProductSourceKey, setSelectedProductSourceKey] = useState('');
   const [lineQuantity, setLineQuantity] = useState('1');
   const [lineNotes, setLineNotes] = useState('');
+  const [recipeSelection, setRecipeSelection] = useState<{ productKey: string; codes: string[] }>({ productKey: '', codes: [] });
   const [customItemName, setCustomItemName] = useState('');
   const [customItemPrepArea, setCustomItemPrepArea] = useState<AddCustomOrderItemInput['prepArea']>('bar');
   const [customItemUnitPrice, setCustomItemUnitPrice] = useState('');
@@ -477,9 +480,19 @@ export function AdminPosView() {
   useEffect(() => {
     inventoryRealtimeActiveRef.current=true;
     void refreshPosInventoryReadModels();
-    const unsubscribe=subscribeToInventoryRealtime(()=>{void refreshPosInventoryReadModels();});
+    const unsubscribe=subscribeToInventoryRealtime((kinds)=> {
+      void refreshPosInventoryReadModels();
+      if (canOperateFloor && kinds.includes('configuration')) {
+        void loadPosProductOptionsFromSupabase().then((rows) => {
+          if (inventoryRealtimeActiveRef.current) {
+            setProducts(rows);
+            setRecipeSelection({ productKey: '', codes: [] });
+          }
+        }).catch(() => {});
+      }
+    });
     return () => { inventoryRealtimeActiveRef.current=false;unsubscribe(); };
-  }, [refreshPosInventoryReadModels]);
+  }, [canOperateFloor, refreshPosInventoryReadModels]);
 
   useEffect(() => {
     let isMounted = true;
@@ -798,6 +811,9 @@ export function AdminPosView() {
     () => filteredProducts.find((product) => product.sourceKey === selectedProductSourceKey) ?? products.find((product) => product.sourceKey === selectedProductSourceKey) ?? null,
     [filteredProducts, products, selectedProductSourceKey],
   );
+  const recipeGroups = selectedProduct?.recipeGroups ?? [];
+  const selectedRecipeCodes = recipeSelection.productKey === selectedProduct?.sourceKey ? recipeSelection.codes : [];
+  const validRecipeSelection = recipeSelectionIsValid(recipeGroups, selectedRecipeCodes);
   const selectedInventoryAlert = inventoryMenuAlerts.find((alert) => alert.menu_item_source_key === selectedProductSourceKey) ?? null;
   const selectedOrderDraftItems = selectedOrder?.items.filter((item) => item.operationalStatus === 'draft') ?? [];
   const parsedLineQuantity = parseOptionalNumber(lineQuantity);
@@ -807,10 +823,10 @@ export function AdminPosView() {
   const isCustomItemUnitPriceValid = parsedCustomItemUnitPrice != null && parsedCustomItemUnitPrice > 0;
   const canSubmitLineItem =
     replaceTargetItemId
-      ? Boolean(selectedProduct && isLineQuantityValid)
+      ? Boolean(selectedProduct && isLineQuantityValid && validRecipeSelection)
       : addItemMode === 'extra'
       ? Boolean(selectedTable && customItemNameValue && isLineQuantityValid && isCustomItemUnitPriceValid && !replaceTargetItemId)
-      : Boolean(selectedProduct && isLineQuantityValid);
+      : Boolean(selectedProduct && isLineQuantityValid && validRecipeSelection);
   const hasSelectedTable = Boolean(selectedTableId && selectedTable?.id === selectedTableId);
   const lineItemButtonDisabled = !canSubmitLineItem || !hasSelectedTable || isSavingLineItem;
   const lineItemButtonLabel = isSavingLineItem
@@ -1665,6 +1681,7 @@ export function AdminPosView() {
               setCustomItemName('');
               setCustomItemUnitPrice('');
               setLineNotes('');
+              setRecipeSelection({ productKey: '', codes: [] });
               setLineQuantity('1');
             },
             onError: (error) => `No se pudo agregar el extra al borrador: ${error.message}`,
@@ -1680,6 +1697,7 @@ export function AdminPosView() {
 
       const payload: AddOrderItemInput = {
         menuItemSourceKey: selectedProduct.sourceKey,
+        optionCodes: recipeGroups.length ? selectedRecipeCodes : undefined,
         notes: lineNotes,
         productName: selectedProduct.name,
         productSlug: selectedProduct.slug,
@@ -1724,6 +1742,7 @@ export function AdminPosView() {
               );
               resetReplacementMode();
               setLineNotes('');
+              setRecipeSelection({ productKey: '', codes: [] });
               setLineQuantity('1');
             },
             onError: (error) => `No se pudo reemplazar el producto: ${error.message}`,
@@ -1760,6 +1779,7 @@ export function AdminPosView() {
                 : current,
             );
             setLineNotes('');
+            setRecipeSelection({ productKey: '', codes: [] });
             setLineQuantity('1');
           },
           onError: (error) => `No se pudo agregar el producto al borrador: ${error.message}`,
@@ -2108,7 +2128,7 @@ export function AdminPosView() {
               <div className="mt-4 rounded-[1rem] border border-amberGlow/30 bg-black/20 px-3 py-3 text-sm text-amber-100">
                 <p className="text-[0.65rem] font-semibold uppercase tracking-[0.2em] text-amberGlow">Reemplazando</p>
                 <p className="mt-2 font-semibold text-ivory">
-                  {selectedReplacementTarget.quantity} × {selectedReplacementTarget.productName}
+                  {selectedReplacementTarget.quantity} × {orderRecipeProductLabel(selectedReplacementTarget)}
                 </p>
                 <p className="mt-1 text-mist">
                   Estado actual: {itemStatusLabels[selectedReplacementTarget.operationalStatus]} · {formatCurrency(selectedReplacementTarget.totalPrice)}
@@ -2147,7 +2167,10 @@ export function AdminPosView() {
                       ))}
                     </select>
                   </Field>
-                  {selectedInventoryAlert ? <InventoryAvailabilityNotice alert={selectedInventoryAlert} /> : <p className="text-xs text-mist">Sin seguimiento de inventario configurado. El producto puede venderse normalmente.</p>}
+                  {selectedProduct ? <PosRecipeOptions groups={recipeGroups} selected={selectedRecipeCodes}
+                    onChange={(codes) => setRecipeSelection({ productKey: selectedProduct.sourceKey, codes })}
+                    price={selectedProduct.price} quantity={parsedLineQuantity || 1} money={formatCurrency} /> : null}
+                  {selectedInventoryAlert ? <InventoryAvailabilityNotice alert={selectedInventoryAlert} /> : !recipeGroups.length ? <p className="text-xs text-mist">Sin seguimiento de inventario configurado. El producto puede venderse normalmente.</p> : null}
                 </>
               ) : (
                 <>
@@ -2239,7 +2262,7 @@ export function AdminPosView() {
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <p className="font-medium text-ivory">
-                        {item.quantity} × {item.productName}
+                        {item.quantity} × {orderRecipeProductLabel(item)}
                       </p>
                       <p className="mt-2 text-sm text-mist">{formatCurrency(item.totalPrice)}</p>
                       {item.notes ? <p className="mt-2 text-sm text-amberGlow">{item.notes}</p> : null}
@@ -2678,7 +2701,7 @@ export function AdminPosView() {
                       <div className="mt-4 rounded-[1rem] border border-amberGlow/30 bg-black/20 px-3 py-3 text-sm text-amber-100">
                         <p className="text-[0.65rem] font-semibold uppercase tracking-[0.2em] text-amberGlow">Reemplazando</p>
                         <p className="mt-2 font-semibold text-ivory">
-                          {selectedReplacementTarget.quantity} × {selectedReplacementTarget.productName}
+                          {selectedReplacementTarget.quantity} × {orderRecipeProductLabel(selectedReplacementTarget)}
                         </p>
                         <p className="mt-1 text-mist">
                           Estado actual: {itemStatusLabels[selectedReplacementTarget.operationalStatus]} · {formatCurrency(selectedReplacementTarget.totalPrice)}
@@ -2717,7 +2740,10 @@ export function AdminPosView() {
                               ))}
                             </select>
                           </Field>
-                          {selectedInventoryAlert ? <InventoryAvailabilityNotice alert={selectedInventoryAlert} /> : <p className="text-xs text-mist">Sin seguimiento de inventario configurado. El producto puede venderse normalmente.</p>}
+                          {selectedProduct ? <PosRecipeOptions groups={recipeGroups} selected={selectedRecipeCodes}
+                            onChange={(codes) => setRecipeSelection({ productKey: selectedProduct.sourceKey, codes })}
+                            price={selectedProduct.price} quantity={parsedLineQuantity || 1} money={formatCurrency} /> : null}
+                          {selectedInventoryAlert ? <InventoryAvailabilityNotice alert={selectedInventoryAlert} /> : !recipeGroups.length ? <p className="text-xs text-mist">Sin seguimiento de inventario configurado. El producto puede venderse normalmente.</p> : null}
                         </>
                       ) : (
                         <>
@@ -2823,7 +2849,7 @@ export function AdminPosView() {
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0 flex-1">
                               <p className="font-medium text-ivory">
-                                {item.quantity} × {item.productName}
+                                {item.quantity} × {orderRecipeProductLabel(item)}
                               </p>
                               <p className="mt-2 text-sm text-mist">{formatCurrency(item.totalPrice)}</p>
                               {item.notes ? <p className="mt-2 text-sm text-amberGlow">{item.notes}</p> : null}
@@ -3260,7 +3286,7 @@ export function AdminPosView() {
                             <div className="flex flex-wrap items-start justify-between gap-3">
                               <div>
                                 <p className="font-medium text-ivory">
-                                  {group.quantity} × {group.productName}
+                                  {group.quantity} × {orderRecipeProductLabel(group.items[0])}
                                 </p>
                                 <p className="mt-1 text-sm text-mist">
                                   {formatCurrency(group.totalPrice)} · {itemStatusLabels[group.operationalStatus]}
@@ -3568,7 +3594,7 @@ export function AdminPosView() {
                                   <div key={item.id} className="rounded-[1rem] border border-white/8 bg-black/15 px-3 py-3 text-sm text-mist">
                                     <div className="flex items-start justify-between gap-3">
                                       <p className="font-medium text-ivory">
-                                        {item.quantity} × {item.productName}
+                                        {item.quantity} × {orderRecipeProductLabel(item)}
                                       </p>
                                       <p>{formatCurrency(item.totalPrice)}</p>
                                     </div>
@@ -3755,7 +3781,7 @@ export function AdminPosView() {
                                           <div key={item.id} className="rounded-[1rem] border border-white/8 bg-black/15 px-3 py-3 text-sm text-mist">
                                             <div className="flex items-start justify-between gap-3">
                                               <p className="font-medium text-ivory">
-                                                {item.quantity} × {item.productName}
+                                                {item.quantity} × {orderRecipeProductLabel(item)}
                                               </p>
                                               <p>{formatCurrency(item.totalPrice)}</p>
                                             </div>
@@ -4459,7 +4485,7 @@ function PreparationQueuePanel({
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <p className="font-medium text-ivory">
-                    {item.quantity} × {item.productName}
+                    {item.quantity} × {orderRecipeProductLabel(item)}
                   </p>
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     {item.tableName ? (
@@ -5085,7 +5111,7 @@ function buildSelectablePaymentUnits(order: PosOrderWithRelations | null, outsta
       units.push({
         amount: item.unitPrice,
         itemId: item.id,
-        label: `1 × ${item.productName} · unidad ${index + 1}`,
+        label: `1 × ${orderRecipeProductLabel(item)} · unidad ${index + 1}`,
         unitKey: `${item.id}::${index + 1}`,
       });
     }
@@ -5113,17 +5139,20 @@ function buildCashierProductGroups(order: PosOrderWithRelations | null) {
       item.unitPrice,
       item.operationalStatus,
       normalizedNotes,
-    ].join('::');
-    const existing = groups.get(key);
+      recipeSelectionKey(item.recipeSelections),
+      formatRecipeSelections(item.recipeSelections),
+    ];
+    const groupKey = JSON.stringify(key);
+    const existing = groups.get(groupKey);
 
     if (existing) {
       existing.items.push(item);
       existing.quantity += item.quantity;
       existing.totalPrice += item.totalPrice;
     } else {
-      groups.set(key, {
+      groups.set(groupKey, {
         items: [item],
-        key,
+        key: groupKey,
         notes: normalizedNotes,
         operationalStatus: item.operationalStatus,
         productName: item.productName,
@@ -5425,8 +5454,9 @@ function resolveLogProductLabel(log: PosState['logs'][number]) {
     return null;
   }
 
+  const label = orderRecipeProductLabel({ productName, recipeSelections: recipeSelectionsFromRecord(record) });
   const quantity = getRecordNumber(record, 'quantity');
-  return quantity && quantity > 1 ? `${quantity} x ${productName}` : productName;
+  return quantity && quantity > 1 ? `${quantity} x ${label}` : label;
 }
 
 interface TraceLogLineItem {
@@ -5452,11 +5482,17 @@ function resolveLogLineItems(log: PosState['logs'][number]): TraceLogLineItem[] 
         id: getRecordString(entry, 'id'),
         notes: getRecordString(entry, 'notes'),
         prepArea: parseTraceLogPrepArea(getRecordString(entry, 'prepArea') ?? getRecordString(entry, 'prep_area')),
-        productName,
+        productName: orderRecipeProductLabel({ productName, recipeSelections: recipeSelectionsFromRecord(entry) }),
         quantity: getRecordNumber(entry, 'quantity') ?? 1,
       };
     })
     .filter((entry): entry is TraceLogLineItem => Boolean(entry));
+}
+
+function recipeSelectionsFromRecord(record: Record<string, unknown>): RecipeSelection[] | undefined {
+  const snapshot = record.recipe_snapshot as { selections?: RecipeSelection[] } | undefined;
+  const selections = record.recipeSelections ?? snapshot?.selections;
+  return Array.isArray(selections) ? selections : undefined;
 }
 
 function parseTraceLogPrepArea(value: string | null): PosOrderItem['prepArea'] | null {
