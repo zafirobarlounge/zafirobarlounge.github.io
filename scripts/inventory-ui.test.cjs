@@ -5,7 +5,8 @@ const vm = require('node:vm');
 const ts = require('typescript');
 
 const compile = (file) => ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-const domain = { exports: {}, Intl, Date };
+const { recipeOptionCombinations } = require('./inventory-workbook-test-helper.cjs');
+const domain = { exports: {}, Intl, Date, require: () => ({ recipeOptionCombinations }) };
 vm.runInNewContext(compile('src/admin/inventory/inventory.domain.ts'), domain);
 const purchaseEditorModule = { exports: {} };
 const editorStorage = new Map();
@@ -394,7 +395,9 @@ test('consumo del menú resume recetas, costos y margen sin duplicar el formular
   const view = readFileSync('src/admin/inventory/AdminInventoryView.tsx', 'utf8');
   const migration = readFileSync('supabase/migrations/202609290018_inventory_menu_recipe_overview.sql', 'utf8');
   assert.match(view, /recipes: 'Consumo del menú'/);
-  assert.match(view, /Producto<\/th><th[^>]*>Receta<\/th><th[^>]*>Ingredientes<\/th><th[^>]*>Costo calculado<\/th><th[^>]*>Precio venta<\/th><th[^>]*>Margen estimado<\/th><th[^>]*>Acción/);
+  assert.match(view, /<RecipeProfitability row=\{product\}/);
+  assert.match(view, /group\.map\(\(row\).*recipeSelectionKey\(row\.selections\)/);
+  assert.match(view, /Última compra real/);
   assert.match(view, /initialMenuKey=\{selectedRecipeMenuKey\}/);
   assert.equal((view.match(/function RecipeDialog/g) ?? []).length, 1);
   assert.doesNotMatch(view, /action="Configurar receta"/);
@@ -768,7 +771,7 @@ test('POS e Inventario refrescan modelos ligeros y operaciones locales sin reemp
   const data=readFileSync('src/admin/inventory/useAdminInventoryData.ts','utf8');
   const area=readFileSync('src/admin/inventory/AreaInventoryPanel.tsx','utf8');
   const migration=readFileSync('supabase/migrations/202609290020_inventory_realtime_signal.sql','utf8');
-  assert.match(pos,/subscribeToInventoryRealtime\(\(\)=>\{void refreshPosInventoryReadModels\(\);\}\)/);
+  assert.match(pos,/subscribeToInventoryRealtime\(\(kinds\)=>\s*\{\s*void refreshPosInventoryReadModels\(\);/);
   assert.match(pos,/subscribeToPosRealtime\(/);
   assert.ok((pos.match(/void refreshPosInventoryReadModels\(\)/g)??[]).length>=4);
   assert.match(pos,/<AreaInventoryPanel area="bar" refreshVersion=\{inventoryRefreshVersion\}/);

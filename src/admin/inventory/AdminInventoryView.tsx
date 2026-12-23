@@ -1,3 +1,4 @@
+import { formatRecipeSelections, recipeSelectionKey } from '../../shared/operations/recipeOptions';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import * as XLSX from 'xlsx';
@@ -6,7 +7,7 @@ import { useModalScrollLock } from '../useModalScrollLock';
 import { useSupabaseAuth } from '../../auth/SupabaseAuthProvider';
 import {
   buildInventoryMenuRecipeRows, filterInventoryItemsByArea, filterInventoryStockItems, formatConfiguredInventoryQuantity, formatInventoryMoneyInput, formatInventoryQuantity, getInventoryItemSearchSelection, getInventoryMessageDuration, inventoryAreaName, inventoryItemMatchesSearch, inventoryMenuRecipeStatusLabels, inventoryMoneyInput, inventoryMonthValue, inventoryMovementCsv, inventoryUnitLabels, movementLabels, parseInventorySubmissionLineNotes, receiptCostPreview, submissionKindLabels, summarizeInventoryRecipeCost, summarizeInventorySubmissionReceiptApplications,
-  type InventoryArea, type InventoryAreaDefinition, type InventoryCursor, type InventoryData, type InventoryItem, type InventoryMenuRecipeRow, type InventoryMenuRecipeStatus, type InventoryReceipt, type InventoryStockAreaFilter, type InventoryStockOrder, type InventoryStockStatusFilter, type InventorySubmission, type InventorySubmissionKind, type InventorySubmissionReceiptApplication, type InventoryUnit, type InventoryUsageType, type PosInventoryArea,
+  type InventoryArea, type InventoryAreaDefinition, type InventoryCursor, type InventoryData, type InventoryItem, type InventoryMenuOption, type InventoryMenuOptionGroup, type InventoryOptionComponent, type InventoryMenuRecipeRow, type InventoryMenuRecipeStatus, type InventoryReceipt, type InventoryStockAreaFilter, type InventoryStockOrder, type InventoryStockStatusFilter, type InventorySubmission, type InventorySubmissionKind, type InventorySubmissionReceiptApplication, type InventoryUnit, type InventoryUsageType, type PosInventoryArea,
 } from './inventory.domain';
 import { createInventoryExportWorkbook, createInventoryTemplateWorkbook, inventoryImportFingerprint, parseInventoryWorkbook, type InventoryImportPayload, type ParsedInventoryImport } from './inventory-import';
 import { commitInventoryImport, downloadInventoryCsv, loadInventoryConfiguration, loadInventoryMovementExport, loadInventoryMovementsPage, loadInventoryPendingReplenishments, loadInventoryReceiptsPage, loadInventorySections, loadInventorySubmissionReceiptHistory, loadInventorySubmissionsPage, previewInventoryImport, writeInventoryWithRealtime, type InventoryImportServerPreview, type InventoryImportValue } from './inventory.repository';
@@ -278,6 +279,7 @@ function MenuRecipesTab({ data, onConfigure }: { data: InventoryData; onConfigur
   const [status,setStatus]=useState<InventoryMenuRecipeStatus|'all'>('all');
   const [availability, setAvailability] = useState<keyof typeof menuAvailabilityOptions | 'all'>('visible-available');
   const [preparationArea, setPreparationArea] = useState('all');
+  const [expandedProducts, setExpandedProducts] = useState<Record<string, boolean>>({});
   const products = useMemo(() => menuProductsWithPreparationArea(data.menu_items), [data.menu_items]);
   const preparationAreas = [...new Set<string>(['bar', 'kitchen', ...products.map((item) => item.area)])];
   const rows = useMemo(() => {
@@ -286,16 +288,21 @@ function MenuRecipesTab({ data, onConfigure }: { data: InventoryData; onConfigur
       (preparationArea === 'all' || item.area === preparationArea)
       && (!selection || (item.visible === selection.visible && item.disponible === selection.disponible))
     ));
-    return buildInventoryMenuRecipeRows(matchingProducts, data.recipes, data.items);
-  }, [availability, data.items, data.recipes, preparationArea, products]);
+    return buildInventoryMenuRecipeRows(matchingProducts, data.recipes, data.items, data.option_groups);
+  }, [availability, data.items, data.option_groups, data.recipes, preparationArea, products]);
   const normalizedSearch=search.trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('es-CO');
-  const filtered=rows.filter((row)=>(!normalizedSearch||row.name.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('es-CO').includes(normalizedSearch))&&(status==='all'||row.status===status));
-  const configured=filtered.filter((row)=>row.status==='configured').length;
-  const missing=filtered.filter((row)=>row.status==='missing').length;
-  const partial=filtered.filter((row)=>row.status==='partial').length;
+  const matchingRows = rows.filter((row) => !normalizedSearch || row.name.normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es-CO').includes(normalizedSearch));
+  const byProduct = new Map<string, typeof rows>();
+  for (const row of matchingRows) {
+    const group = byProduct.get(row.source_key);
+    if (group) group.push(row);
+    else byProduct.set(row.source_key, [row]);
+  }
+  const filtered = [...byProduct.values()].filter((group) => status === 'all' || group.some((row) => row.status === status));
   return <section className="mt-5">
     <div><h2 className={sectionTitle}>Consumo del menú</h2><p className={sectionCopy}>Recetas, costo vigente por última compra real y margen bruto estimado de cada producto.</p></div>
-    <p className="mt-4 text-sm text-mist"><strong className="text-ivory">{filtered.length}</strong> productos · <strong className="text-emerald-200">{configured}</strong> configurados · <strong className="text-mist">{missing}</strong> sin receta · <strong className="text-amber-100">{partial}</strong> con costo parcial</p>
+    <p className="mt-4 text-sm text-mist"><strong className="text-ivory">{filtered.length}</strong> productos</p>
     <div className="mt-5 grid gap-3 rounded-[1.1rem] border border-white/10 bg-white/[0.025] p-4 md:grid-cols-2"><Field label="Buscar producto"><input aria-label="Buscar producto del menú" className={inputClass} value={search} onChange={(event)=>setSearch(event.target.value)} placeholder="Nombre del producto" /></Field><Field label="Estado de receta"><select aria-label="Filtrar recetas por estado" className={inputClass} value={status} onChange={(event)=>setStatus(event.target.value as InventoryMenuRecipeStatus|'all')}><option value="all">Todos</option><option value="missing">Sin receta</option><option value="configured">Configurada</option><option value="partial">Costo parcial</option></select></Field>
       <Field label="Visibilidad y disponibilidad"><select aria-label="Visibilidad y disponibilidad" className={inputClass} value={availability} onChange={(event) => setAvailability(event.target.value as typeof availability)}>
         {Object.entries(menuAvailabilityOptions).map(([value, option]) => <option key={value} value={value}>{option.label}</option>)}
@@ -306,12 +313,51 @@ function MenuRecipesTab({ data, onConfigure }: { data: InventoryData; onConfigur
         {preparationAreas.map((area) => <option key={area} value={area}>{inventoryAreaName(data.areas, area)}</option>)}
       </select></Field>
     </div>
-    <>
-      <div className="mt-5 hidden overflow-x-auto rounded-[1.1rem] border border-white/10 md:block"><table className="w-full min-w-[68rem] text-left text-sm"><thead className="bg-white/[0.05] text-xs uppercase tracking-[0.1em] text-mist"><tr><th className="p-3">Producto</th><th className="p-3">Receta</th><th className="p-3">Ingredientes</th><th className="p-3">Costo calculado</th><th className="p-3">Precio venta</th><th className="p-3">Margen estimado</th><th className="p-3">Acción</th></tr></thead><tbody>{filtered.map((row)=><tr key={row.source_key} className="border-t border-white/8 align-top"><td className="p-3 font-semibold text-ivory">{row.name}</td><td className="p-3"><InventoryRecipeStatusBadge status={row.status}/></td><td className="max-w-xs p-3 text-mist">{inventoryRecipeIngredients(row.components)}</td><td className="p-3 text-mist">{inventoryRecipeCost(row.status,row.calculated_cost)}</td><td className="p-3 text-ivory">{row.price==null?'—':money(row.price)}</td><td className="p-3 text-mist">{inventoryRecipeMargin(row)}</td><td className="p-3"><button className={ghostButton} onClick={()=>onConfigure(row.source_key)}>Configurar</button></td></tr>)}</tbody></table></div>
-      <div className="mt-5 grid gap-3 md:hidden">{filtered.map((row)=><article key={row.source_key} className={card}><div className="flex items-start justify-between gap-3"><h3 className="font-semibold text-ivory">{row.name}</h3><InventoryRecipeStatusBadge status={row.status}/></div><dl className="mt-4 grid grid-cols-2 gap-3 text-sm"><div className="col-span-2"><dt className="text-xs uppercase tracking-[0.12em] text-mist">Ingredientes</dt><dd className="mt-1 text-ivory">{inventoryRecipeIngredients(row.components)}</dd></div><div><dt className="text-xs uppercase tracking-[0.12em] text-mist">Costo</dt><dd className="mt-1 text-ivory">{inventoryRecipeCost(row.status,row.calculated_cost)}</dd></div><div><dt className="text-xs uppercase tracking-[0.12em] text-mist">Precio</dt><dd className="mt-1 text-ivory">{row.price==null?'—':money(row.price)}</dd></div><div><dt className="text-xs uppercase tracking-[0.12em] text-mist">Margen estimado</dt><dd className="mt-1 text-ivory">{inventoryRecipeMargin(row)}</dd></div></dl><button className={`${ghostButton} mt-5`} onClick={()=>onConfigure(row.source_key)}>Configurar</button></article>)}</div>
-      {!filtered.length?<StateCard title="Sin resultados">No hay productos que coincidan con los filtros seleccionados.</StateCard>:null}
-    </>
+    <div className="mt-5 grid gap-3">
+      {filtered.map((group) => {
+        const product = group[0];
+        return <article key={product.source_key} className={card}>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="font-semibold text-ivory">{product.name}</h3>
+              <p className="text-sm text-mist">{product.tipo} · {inventoryAreaName(data.areas, product.area)}</p>
+            </div>
+            <button className={ghostButton} onClick={() => onConfigure(product.source_key)}>Configurar</button>
+          </div>
+          {product.selections ? <details className="mt-3 border-t border-white/10 pt-3"
+            onToggle={(event) => {
+              const open = event.currentTarget.open;
+              setExpandedProducts((current) => current[product.source_key] === open ? current : { ...current, [product.source_key]: open });
+            }}>
+            <summary className="cursor-pointer text-sm font-semibold text-cyanGlow">{group.length} {group.length === 1 ? 'combinación' : 'combinaciones'}</summary>
+            {expandedProducts[product.source_key] ? <ul className="mt-3 grid gap-3 xl:grid-cols-2">
+              {group.map((row) => <li key={recipeSelectionKey(row.selections)} className="rounded-xl border border-white/10 p-3">
+                <h4 className="text-sm font-semibold text-ivory">{formatRecipeSelections(row.selections) || 'Sin opciones seleccionadas'}</h4>
+                <RecipeProfitability row={row} />
+              </li>)}
+            </ul> : null}
+          </details> : <RecipeProfitability row={product} />}
+        </article>;
+      })}
+      {!filtered.length ? <StateCard title="Sin resultados">No hay productos que coincidan con los filtros seleccionados.</StateCard> : null}
+    </div>
   </section>;
+}
+
+function RecipeProfitability({ row }: { row: InventoryMenuRecipeRow }) {
+  return <>
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-mist">
+      <InventoryRecipeStatusBadge status={row.status} />
+      <span>{row.cost_status === 'pending' ? 'Costo pendiente' : 'Última compra real'}</span>
+      <span>{inventoryRecipeIngredients(row.components)}</span>
+    </div>
+    <dl className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+      <div><dt className="text-mist">Costo vigente</dt><dd>{inventoryRecipeCost(row.status, row.calculated_cost)}</dd></div>
+      <div><dt className="text-mist">Precio de venta</dt><dd>{row.price == null ? '—' : money(row.price)}</dd></div>
+      <div><dt className="text-mist">Utilidad bruta</dt><dd>{row.gross_profit == null ? '—' : money(row.gross_profit)}</dd></div>
+      <div><dt className="text-mist">Margen bruto</dt><dd>{inventoryRecipeMargin(row)}</dd></div>
+    </dl>
+  </>;
 }
 
 function InventoryRecipeStatusBadge({status}:{status:InventoryMenuRecipeStatus}) { const styles={missing:'border-white/12 bg-white/[0.05] text-mist',configured:'border-emerald-300/25 bg-emerald-300/10 text-emerald-100',partial:'border-amberGlow/25 bg-amberGlow/10 text-amber-100'}; return <span className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-1 text-[0.68rem] font-semibold ${styles[status]}`}>{inventoryMenuRecipeStatusLabels[status]}</span>; }
@@ -369,7 +415,7 @@ function InventoryExportDialog({ onClose }: { onClose: () => void }) {
           ...product,
           preparation_area: inventoryAreaName(areas, product.area),
         }));
-        profitability = buildInventoryMenuRecipeRows(products, recipes, items);
+        profitability = buildInventoryMenuRecipeRows(products, recipes, items, data.option_groups);
       }
       const workbook = createInventoryExportWorkbook(configuration, profitability);
       XLSX.writeFile(workbook, includeConfiguration ? 'inventario-configurado-zafiro.xlsx' : 'rentabilidad-menu-zafiro.xlsx');
@@ -551,6 +597,7 @@ function PresentationDialog({ data,initial,destinationId,busy,onClose,onSave,onD
 function RecipeDialog({ data,initialMenuKey,busy,onClose,onSave }: DialogProps & {data:InventoryData;initialMenuKey:string|null}) {
   const recipeItems=data.items.filter((item)=>(item.usage_type??'consumable')==='consumable'&&(item.areas.includes('bar')||item.areas.includes('kitchen')));
   const [menuKey,setMenuKey]=useState(initialMenuKey??data.menu_items[0]?.source_key??'');
+  const [showOptions, setShowOptions] = useState(false);
   const componentsForProduct = (key: string) => {
     const saved = data.recipes.filter((row) => row.menu_item_source_key === key && row.active);
     return saved.length ? saved.map((row) => ({ item_id: row.item_id, controls_inventory: row.controls_inventory ?? true, quantity_base: row.quantity_base == null ? '' : String(row.quantity_base) }))
@@ -568,8 +615,16 @@ function RecipeDialog({ data,initialMenuKey,busy,onClose,onSave }: DialogProps &
   };
   const invalid=!menuKey||!components.length||components.some((row)=>!recipeItems.some((item)=>item.id===row.item_id)||(row.controls_inventory&&Number(row.quantity_base)<=0)||(row.quantity_base!==''&&Number(row.quantity_base)<=0));
   return <Dialog title="Consumo por producto del menú" onClose={onClose}>
-    <form className="space-y-4" onSubmit={save}>
+    <div className="space-y-4">
       <Field label="Producto del menú"><select className={inputClass} value={menuKey} onChange={(event)=>{setMenuKey(event.target.value);setComponents(componentsForProduct(event.target.value));}}>{data.menu_items.map((row)=><option key={row.source_key} value={row.source_key}>{row.name}</option>)}</select></Field>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" aria-pressed={!showOptions} className={showOptions ? ghostButton : primaryButton} onClick={() => setShowOptions(false)}>Ingredientes fijos</button>
+        <button type="button" aria-pressed={showOptions} className={showOptions ? primaryButton : ghostButton} onClick={() => setShowOptions(true)}>Opciones de receta</button>
+      </div>
+      {showOptions ? <RecipeOptionsEditor key={menuKey} menuKey={menuKey}
+        saved={(data.option_groups ?? []).filter((group) => group.menu_item_source_key === menuKey)}
+        items={recipeItems} busy={busy} onClose={onClose} onSave={onSave} /> :
+      <form className="space-y-4" onSubmit={save}>
       <div className="space-y-3">
         {components.map((component,index)=>{
           const selectedItem=recipeItems.find((item)=>item.id===component.item_id);
@@ -598,8 +653,100 @@ function RecipeDialog({ data,initialMenuKey,busy,onClose,onSave }: DialogProps &
         <p className="mt-2 text-xs">Todo componente con cantidad definida participa en el costo según la última compra real. Solo los marcados para descuento automático generan movimientos de inventario. El cambio afecta entregas futuras; cada consumo anterior conserva su receta y costo.</p>
       </div>
       <DialogButtons busy={busy} onClose={onClose} label="Guardar receta" disabled={invalid}/>
-    </form>
+      </form>}
+    </div>
   </Dialog>;
+}
+
+function RecipeOptionsEditor({ menuKey, saved, items, busy, onClose, onSave }: DialogProps & {
+  menuKey: string;
+  saved: InventoryMenuOptionGroup[];
+  items: InventoryItem[];
+}) {
+  const [groups, setGroups] = useState(saved);
+  const availableItems = items.filter((item) => item.import_code);
+  const itemById = new Map(availableItems.map((item) => [item.id, item]));
+  const newCode = () => crypto.randomUUID().toUpperCase();
+  const updateGroup = (code: string, patch: Partial<InventoryMenuOptionGroup>) =>
+    setGroups((current) => current.map((group) => group.code === code ? { ...group, ...patch } : group));
+  const updateOption = (group: InventoryMenuOptionGroup, code: string, patch: Partial<InventoryMenuOption>) =>
+    updateGroup(group.code, { options: group.options.map((option) => option.code === code ? { ...option, ...patch } : option) });
+  const updateComponent = (group: InventoryMenuOptionGroup, option: InventoryMenuOption, index: number, patch: Partial<InventoryOptionComponent>) =>
+    updateOption(group, option.code, { components: option.components.map((component, i) => i === index ? { ...component, ...patch } : component) });
+  const invalid = groups.some((group) => !group.name.trim() || group.max_selections < group.min_selections
+    || (group.active && group.options.filter((option) => option.active).length < group.min_selections)
+    || group.options.some((option) => !option.name.trim()
+      || new Set(option.components.map((component) => component.item_id)).size !== option.components.length
+      || option.components.some((component) => !itemById.has(component.item_id) || !(component.quantity_base > 0))));
+
+  const save = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (invalid) return;
+    const payload: InventoryImportPayload = {
+      articles: [], presentations: [], menu_consumption: [],
+      option_groups: groups.map(({ options, ...group }) => group),
+      menu_options: groups.flatMap((group) => group.options.map(({ components, ...option }) => option)),
+      option_consumption: groups.flatMap((group) => group.options.flatMap((option) => option.components.map((component) => {
+        const item = itemById.get(component.item_id)!;
+        return { option_code: option.code, item_code: item.import_code!, unit: item.base_unit,
+          quantity_base: component.quantity_base, controls_inventory: component.controls_inventory };
+      }))),
+    };
+    void onSave({ ...payload, action: 'save_recipe_options', menu_item_source_key: menuKey, expected_groups: saved }, 'Opciones de receta guardadas.');
+  };
+
+  return <form className="space-y-4" onSubmit={save}>
+    {groups.map((group) => <details key={group.code} open className={card}>
+      <summary className="cursor-pointer font-semibold text-ivory">{group.name || 'Nuevo grupo'}{group.active ? '' : ' · Inactivo'}</summary>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <Field label="Nombre del grupo"><input className={inputClass} required value={group.name} onChange={(event) => updateGroup(group.code, { name: event.target.value })} /></Field>
+        <Field label="Orden del grupo"><input className={inputClass} type="number" min="0" step="1" required value={group.sort_order} onChange={(event) => updateGroup(group.code, { sort_order: Number(event.target.value) })} /></Field>
+        <Field label="Mínimo de selecciones"><input className={inputClass} type="number" min="0" step="1" required value={group.min_selections} onChange={(event) => updateGroup(group.code, { min_selections: Number(event.target.value) })} /></Field>
+        <Field label="Máximo de selecciones"><input className={inputClass} type="number" min="1" step="1" required value={group.max_selections} onChange={(event) => updateGroup(group.code, { max_selections: Number(event.target.value) })} /></Field>
+        <label className="flex items-center gap-2 text-sm text-ivory"><input type="checkbox" checked={group.active} onChange={(event) => updateGroup(group.code, { active: event.target.checked })} /> Grupo activo</label>
+      </div>
+      {group.active && group.options.filter((option) => option.active).length < group.min_selections
+        ? <p className="mt-2 text-xs text-amber-100">Agrega o activa suficientes opciones para cubrir el mínimo.</p> : null}
+      <div className="mt-4 space-y-3">
+        {group.options.map((option) => <details key={option.code} open className="rounded-xl border border-white/10 bg-black/15 p-3">
+          <summary className="cursor-pointer text-sm font-semibold text-ivory">{option.name || 'Nueva opción'}{option.active ? '' : ' · Inactiva'}</summary>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <Field label="Nombre de la opción"><input className={inputClass} required value={option.name} onChange={(event) => updateOption(group, option.code, { name: event.target.value })} /></Field>
+            <Field label="Precio adicional (COP)"><input className={inputClass} type="number" min="0" step="1" required value={option.additional_price} onChange={(event) => updateOption(group, option.code, { additional_price: Number(event.target.value) })} /></Field>
+            <Field label="Orden de la opción"><input className={inputClass} type="number" min="0" step="1" required value={option.sort_order} onChange={(event) => updateOption(group, option.code, { sort_order: Number(event.target.value) })} /></Field>
+            <label className="flex items-center gap-2 text-sm text-ivory"><input type="checkbox" checked={option.active} onChange={(event) => updateOption(group, option.code, { active: event.target.checked })} /> Opción activa</label>
+          </div>
+          {option.components.map((component, index) => <div key={index} className="mt-3 space-y-2 rounded-lg border border-white/10 p-3">
+            <Field label="Artículo"><SearchableInventoryItemSelect items={availableItems} value={component.item_id} ariaLabel={'Buscar artículo de ' + (option.name || 'la opción')}
+              onChange={(itemId) => updateComponent(group, option, index, { item_id: itemId })} /></Field>
+            <Field label={'Cantidad base · ' + (itemById.has(component.item_id) ? inventoryUnitLabels[itemById.get(component.item_id)!.base_unit] : 'Unidad base')}>
+              <input className={inputClass} type="number" min="0.001" step="0.001" required value={component.quantity_base || ''}
+                onChange={(event) => updateComponent(group, option, index, { quantity_base: Number(event.target.value) })} />
+            </Field>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-2 text-sm text-ivory"><input type="checkbox" checked={component.controls_inventory}
+                onChange={(event) => updateComponent(group, option, index, { controls_inventory: event.target.checked })} /> Descontar del inventario</label>
+              <button type="button" className={dangerButton} onClick={() => updateOption(group, option.code, { components: option.components.filter((_, i) => i !== index) })}>Quitar componente</button>
+            </div>
+          </div>)}
+          <button type="button" className={ghostButton + ' mt-3'} disabled={!availableItems.length}
+            onClick={() => updateOption(group, option.code, { components: [...option.components, {
+              option_code: option.code, item_id: availableItems.find((item) => !option.components.some((component) => component.item_id === item.id))?.id ?? '',
+              quantity_base: 0, controls_inventory: true,
+            }] })}>Añadir componente</button>
+        </details>)}
+      </div>
+      <button type="button" className={ghostButton + ' mt-3'} onClick={() => updateGroup(group.code, { options: [...group.options, {
+        code: newCode(), group_code: group.code, name: '', additional_price: 0,
+        sort_order: Math.max(-1, ...group.options.map((option) => option.sort_order)) + 1, active: true, components: [],
+      }] })}>Añadir opción</button>
+    </details>)}
+    <button type="button" className={ghostButton} onClick={() => setGroups((current) => [...current, {
+      code: newCode(), menu_item_source_key: menuKey, name: '', min_selections: 1, max_selections: 1,
+      sort_order: Math.max(-1, ...current.map((group) => group.sort_order)) + 1, active: true, options: [],
+    }])}>Añadir grupo de opciones</button>
+    <DialogButtons busy={busy} onClose={onClose} label="Guardar opciones" disabled={invalid || !groups.length || !menuKey} />
+  </form>;
 }
 
 const importFieldLabels: Record<string, string> = {
@@ -608,13 +755,14 @@ const importFieldLabels: Record<string, string> = {
   initial_quantity: 'Existencia inicial', initial_unit_cost: 'Costo unitario inicial',
   content_per_package: 'Contenido', suggested_package_cost: 'Costo sugerido',
   quantity_base: 'Cantidad base', controls_inventory: 'Descontar inventario',
+  min_selections: 'Mínimo', max_selections: 'Máximo', sort_order: 'Orden', additional_price: 'Precio adicional',
 };
 
 function formatInventoryImportValue(field: string, value: InventoryImportValue, areas: InventoryAreaDefinition[]) {
   if (value === null || value === '') return '—';
   if (typeof value === 'boolean') return value ? 'Sí' : 'No';
   if (Array.isArray(value)) return value.map((area) => inventoryAreaName(areas, area)).join(', ');
-  if (typeof value === 'number') return field.includes('cost') ? money(value) : value.toLocaleString('es-CO');
+  if (typeof value === 'number') return (field.includes('cost') || field === 'additional_price') ? money(value) : value.toLocaleString('es-CO');
   if (field === 'base_unit') return inventoryUnitLabels[value as InventoryUnit] ?? value;
   if (field === 'usage_type') return value === 'operational' ? 'Operativo' : 'Consumible';
   return value;
@@ -676,7 +824,7 @@ function InventoryImportDialog({ onClose, onImport, areas }: {
       setBusy(false);
     }
   };
-  return <Dialog title="Importar inventario" onClose={() => { if (!busy) onClose(); }}><div className="space-y-5"><p className="text-sm leading-6 text-mist">Selecciona un XLSX con las hojas Articulos, Presentaciones y ConsumoMenu. Primero se valida todo; no se guarda nada hasta confirmar. Las claves de producto deben ser las claves estables reales del menú.</p><Field label="Archivo XLSX"><input className={inputClass} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled={busy} onChange={(event)=>void inspect(event.target.files?.[0])}/></Field>{busy&&!parsed?<p className="text-sm text-cyanGlow">Analizando {fileName}…</p>:null}{loadError?<div role="alert" className="rounded-[0.9rem] border border-rose-300/30 bg-rose-300/10 p-3 text-sm text-rose-100">{loadError}</div>:null}
+  return <Dialog title="Importar inventario" onClose={() => { if (!busy) onClose(); }}><div className="space-y-5"><p className="text-sm leading-6 text-mist">Selecciona un XLSX con las hojas Articulos, Presentaciones y ConsumoMenu. Las opciones usan GruposOpciones, OpcionesMenu y ConsumoOpciones. Primero se valida todo; no se guarda nada hasta confirmar. Las claves de producto deben ser las claves estables reales del menú.</p><Field label="Archivo XLSX"><input className={inputClass} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled={busy} onChange={(event)=>void inspect(event.target.files?.[0])}/></Field>{busy&&!parsed?<p className="text-sm text-cyanGlow">Analizando {fileName}…</p>:null}{loadError?<div role="alert" className="rounded-[0.9rem] border border-rose-300/30 bg-rose-300/10 p-3 text-sm text-rose-100">{loadError}</div>:null}
     {parsed?<div className="grid gap-3 sm:grid-cols-2"><Metric label="Artículos en el archivo" value={String(parsed.payload.articles.length)}/><Metric label="Presentaciones" value={String(parsed.payload.presentations.length)}/><Metric label="Asociaciones de menú" value={String(parsed.payload.menu_consumption.length)}/><Metric label="Conteos iniciales" value={String(parsed.payload.articles.filter((row)=>row.initial_quantity!=null).length)} tone={parsed.payload.articles.some((row)=>row.initial_quantity!=null)?'warn':undefined}/></div>:null}
     {preview ? <InventoryImportPreview preview={preview} areas={areas} /> : null}
     {warnings.length?<div className="rounded-[0.9rem] border border-amberGlow/30 bg-amberGlow/[0.08] p-3 text-sm text-amber-100"><strong>Advertencias</strong><ul className="mt-2 list-disc space-y-1 pl-5">{[...new Set(warnings)].map((message)=><li key={message}>{message}</li>)}</ul></div>:null}{errors.length?<div role="alert" className="rounded-[0.9rem] border border-rose-300/30 bg-rose-300/10 p-3 text-sm text-rose-100"><strong>Errores y conflictos</strong><ul className="mt-2 list-disc space-y-1 pl-5">{[...new Set(errors)].map((message)=><li key={message}>{message}</li>)}</ul></div>:null}

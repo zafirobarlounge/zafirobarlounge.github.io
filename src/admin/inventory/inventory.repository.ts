@@ -170,7 +170,7 @@ export type InventoryImportValue = string | number | boolean | string[] | null;
 
 export interface InventoryImportServerPreview {
   records: {
-    kind: 'article' | 'presentation' | 'component';
+    kind: 'article' | 'presentation' | 'component' | 'option_group' | 'menu_option' | 'option_component';
     key: string[];
     label: string;
     status: 'new' | 'updated' | 'unchanged';

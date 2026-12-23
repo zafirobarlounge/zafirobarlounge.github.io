@@ -1,3 +1,5 @@
+import type { RecipeSelection } from '../../shared/operations/recipeOptions';
+
 export interface Database {
   public: {
     Tables: {
@@ -33,6 +35,7 @@ export interface Database {
           prep_area: string;
           preparation_started_at: string | null;
           product_name: string;
+          recipe_snapshot?: { selections: RecipeSelection[] } | null;
           product_slug: string;
           quantity: number;
           ready_at: string | null;

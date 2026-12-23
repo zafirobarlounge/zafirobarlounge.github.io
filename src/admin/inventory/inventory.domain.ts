@@ -1,3 +1,4 @@
+import { recipeOptionCombinations, type RecipeOption, type RecipeOptionGroup, type RecipeSelection } from '../../shared/operations/recipeOptions';
 export type InventoryUnit = 'unit' | 'gram' | 'milliliter';
 export type InventoryUsageType = 'consumable' | 'operational';
 export type InventoryArea = string;
@@ -210,7 +211,28 @@ export interface InventoryMenuProduct {
   tipo: string;
 }
 
+export interface InventoryOptionComponent {
+  option_code: string;
+  item_id: string;
+  quantity_base: number;
+  controls_inventory: boolean;
+}
+
+export interface InventoryMenuOption extends RecipeOption {
+  group_code: string;
+  active: boolean;
+  sort_order: number;
+  components: InventoryOptionComponent[];
+}
+
+export interface InventoryMenuOptionGroup extends RecipeOptionGroup<InventoryMenuOption> {
+  menu_item_source_key: string;
+  active: boolean;
+  sort_order: number;
+}
+
 export interface InventoryMenuRecipeRow {
+  selections?: RecipeSelection[];
   source_key: string;
   name: string;
   price: number | null;
@@ -242,31 +264,50 @@ export function buildInventoryMenuRecipeRows<Product extends Pick<InventoryMenuP
   menuItems: Product[],
   recipes: InventoryRecipe[],
   items: InventoryItem[],
+  optionGroups: InventoryMenuOptionGroup[] = [],
 ): (Product & InventoryMenuRecipeRow)[] {
-  return menuItems.map((menuItem) => {
-    const components = recipes.filter((component) => component.active && component.menu_item_source_key === menuItem.source_key);
-    const costSummary = summarizeInventoryRecipeCost(components);
-    const status: InventoryMenuRecipeStatus = !components.length ? 'missing' : costSummary.isPartial ? 'partial' : 'configured';
-    const price = menuItem.price;
-    const cost = costSummary.cost;
-    const grossProfit = price != null && cost != null ? price - cost : null;
-    return {
-      ...menuItem,
-      status,
-      components: components.map((component) => {
-        const item = items.find((candidate) => candidate.id === component.item_id);
+  const itemsById = new Map(items.map((item) => [item.id, item]));
+  return menuItems.flatMap((menuItem) => {
+    const fixed = recipes.filter((component) => component.active && component.menu_item_source_key === menuItem.source_key);
+    const groups = optionGroups.filter((group) => group.active && group.menu_item_source_key === menuItem.source_key)
+      .map((group) => ({ ...group, options: group.options.filter((option) => option.active) }));
+    return recipeOptionCombinations(groups).map((combination) => {
+      const selections = combination.map(({ group, option }) => ({
+        group_code: group.code, group_name: group.name, option_code: option.code, option_name: option.name,
+        additional_price: Number(option.additional_price),
+      }));
+      const components = [...fixed, ...combination.flatMap(({ option }) => option.components.map((component) => {
+        const lastCost = itemsById.get(component.item_id)?.last_unit_cost;
         return {
-          item_id: component.item_id,
-          name: item?.name ?? component.item_id,
-          quantity_base: component.quantity_base,
-          unit: item?.base_unit ?? 'unit',
+          ...component, active: true,
+          tracked_component_cost: lastCost == null ? null : Math.round(component.quantity_base * lastCost * 1e6) / 1e6,
         };
-      }),
-      cost_status: cost == null ? 'pending' : costSummary.isPartial ? 'partial' : 'complete',
-      calculated_cost: cost,
-      gross_profit: grossProfit,
-      estimated_margin: grossProfit != null && price != null && price > 0 ? (grossProfit / price) * 100 : null,
-    };
+      }))];
+      const costSummary = summarizeInventoryRecipeCost(components);
+      const status: InventoryMenuRecipeStatus = !components.length ? 'missing' : costSummary.isPartial ? 'partial' : 'configured';
+      const price = menuItem.price == null ? null : menuItem.price + selections.reduce((total, option) => total + option.additional_price, 0);
+      const cost = costSummary.cost;
+      const grossProfit = price != null && cost != null ? price - cost : null;
+      return {
+        ...menuItem,
+        price,
+        ...(groups.length ? { selections } : {}),
+        status,
+        components: components.map((component) => {
+          const item = itemsById.get(component.item_id);
+          return {
+            item_id: component.item_id,
+            name: item?.name ?? component.item_id,
+            quantity_base: component.quantity_base,
+            unit: item?.base_unit ?? 'unit',
+          };
+        }),
+        cost_status: cost == null ? 'pending' : costSummary.isPartial ? 'partial' : 'complete',
+        calculated_cost: cost,
+        gross_profit: grossProfit,
+        estimated_margin: grossProfit != null && price != null && price > 0 ? (grossProfit / price) * 100 : null,
+      };
+    });
   });
 }
 
@@ -312,6 +353,7 @@ export interface InventoryData {
   items: InventoryItem[];
   presentations: InventoryPresentation[];
   recipes: InventoryRecipe[];
+  option_groups?: InventoryMenuOptionGroup[];
   menu_items: InventoryMenuProduct[];
   submissions: InventorySubmission[];
   receipts: InventoryReceipt[];

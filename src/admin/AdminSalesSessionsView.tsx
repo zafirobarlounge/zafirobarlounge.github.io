@@ -1,3 +1,4 @@
+import { orderRecipeProductLabel } from '../shared/operations/recipeOptions';
 import { loadCash } from './cash/cash.repository';
 import { bogotaToday, csvCell, type CashData } from './cash/cash.domain';
 import { financeCsv, includeLinkedSession, paymentBreakdown, reportAccess } from './cash/sessionFinance';
@@ -454,7 +455,7 @@ export function AdminSalesSessionsView() {
             metodo_pago: '',
             notas: item.notes ?? '',
             precio_unitario: item.unitPrice,
-            producto: item.productName,
+            producto: orderRecipeProductLabel(item),
             referencia_pago: '',
             tipo_registro: 'Producto',
             total_producto: item.totalPrice,
@@ -813,7 +814,7 @@ export function AdminSalesSessionsView() {
                                       <div key={item.id} className="rounded-[1rem] border border-white/8 bg-black/15 px-3 py-3 text-sm text-mist">
                                         <div className="flex items-start justify-between gap-3">
                                           <p className="font-medium text-ivory">
-                                            {item.quantity} x {item.productName}
+                                            {item.quantity} x {orderRecipeProductLabel(item)}
                                           </p>
                                           <p>{formatCurrency(item.totalPrice)}</p>
                                         </div>

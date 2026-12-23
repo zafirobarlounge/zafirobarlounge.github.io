@@ -1,3 +1,4 @@
+import { formatRecipeSelections } from '../../shared/operations/recipeOptions';
 import * as XLSX from 'xlsx';
 import { inventoryMenuRecipeStatusLabels, type InventoryMenuProduct, type InventoryMenuRecipeRow } from './inventory.domain';
 
@@ -38,7 +39,40 @@ export interface InventoryImportMenuConsumption {
   control_mode: 'partial' | 'complete';
 }
 
-export interface InventoryImportPayload {
+export interface InventoryImportOptionGroup {
+  code: string;
+  menu_item_source_key: string;
+  name: string;
+  min_selections: number;
+  max_selections: number;
+  sort_order: number;
+  active?: boolean;
+}
+
+export interface InventoryImportOption {
+  code: string;
+  group_code: string;
+  name: string;
+  additional_price: number;
+  sort_order: number;
+  active?: boolean;
+}
+
+export interface InventoryImportOptionComponent {
+  option_code: string;
+  item_code: string;
+  quantity_base: number;
+  unit: ImportUnit;
+  controls_inventory: boolean;
+}
+
+interface InventoryOptionSheets {
+  option_groups?: InventoryImportOptionGroup[];
+  menu_options?: InventoryImportOption[];
+  option_consumption?: InventoryImportOptionComponent[];
+}
+
+export interface InventoryImportPayload extends InventoryOptionSheets {
   configuration_only?: true;
   articles: InventoryImportArticle[];
   presentations: InventoryImportPresentation[];
@@ -56,6 +90,9 @@ export const inventoryImportHeaders = {
   Presentaciones: ['codigo_articulo', 'presentacion', 'contenido', 'unidad', 'costo_sugerido', 'observaciones', 'activo'],
   ConsumoMenu: ['producto_menu', 'codigo_articulo', 'cantidad_base', 'unidad', 'tipo_control', 'descontar_inventario'],
   Pendientes: ['articulo_relacion', 'dato_faltante', 'motivo'],
+  GruposOpciones: ['producto_menu', 'codigo_grupo', 'nombre', 'minimo', 'maximo', 'orden', 'activo'],
+  OpcionesMenu: ['codigo_grupo', 'codigo_opcion', 'nombre', 'precio_adicional', 'orden', 'activo'],
+  ConsumoOpciones: ['codigo_opcion', 'codigo_articulo', 'cantidad_base', 'unidad', 'descontar_inventario'],
 } as const;
 
 const units: Record<string, ImportUnit> = { unidad: 'unit', gramo: 'gram', mililitro: 'milliliter' };
@@ -106,7 +143,9 @@ function rows(workbook: XLSX.WorkBook, sheetName: keyof typeof inventoryImportHe
   const headers = (matrix[0] ?? []).map((value) => text(value));
   const expected = inventoryImportHeaders[sheetName];
   const optionalColumns = ['tipo_uso', 'activo', 'descontar_inventario'];
-  const missing = expected.filter((column) => !optionalColumns.includes(column) && !headers.includes(column));
+  const optionSheets = ['GruposOpciones', 'OpcionesMenu', 'ConsumoOpciones'];
+  const missing = expected.filter((column) =>
+    (optionSheets.includes(sheetName) || !optionalColumns.includes(column)) && !headers.includes(column));
   if (missing.length) errors.push(`${sheetName}: faltan columnas ${missing.join(', ')}.`);
   return matrix.slice(1).map((values) => Object.fromEntries(headers.map((header, index) => [header, values[index]])))
     .filter((row) => Object.values(row).some((value) => text(value) !== ''));
@@ -191,6 +230,54 @@ export function parseInventoryWorkbook(input: ArrayBuffer | Uint8Array): ParsedI
     return { menu_item_source_key: sourceKey, item_code: itemCode, quantity_base: quantity, unit: unit ?? 'unit', control_mode: mode === 'completo' ? 'complete' : 'partial', ...('descontar_inventario' in row ? { controls_inventory: controlsInventory } : {}) };
   });
 
+  const optionalRows = (sheet: 'GruposOpciones' | 'OpcionesMenu' | 'ConsumoOpciones') =>
+    workbook.Sheets[sheet] ? rows(workbook, sheet, errors) : [];
+  const optionCode = (value: unknown, label: string) => {
+    const code = key(value);
+    if (!/^[A-Z0-9_-]+$/.test(code)) errors.push(label + ': usa un código con letras, números, guiones o guiones bajos.');
+    return code;
+  };
+  const order = (row: Record<string, unknown>, label: string) => {
+    const value = optionalNumber(row.orden, label + ', orden', errors) ?? 0;
+    if (!Number.isInteger(value) || value < 0 || value > 999999999) errors.push(label + ': orden inválido.');
+    return value;
+  };
+  const optionGroups: InventoryImportOptionGroup[] = optionalRows('GruposOpciones').map((row, index) => {
+    const label = 'GruposOpciones fila ' + (index + 2);
+    const sourceKey = text(row.producto_menu);
+    const name = text(row.nombre);
+    const min = optionalNumber(row.minimo, label + ', minimo', errors);
+    const max = optionalNumber(row.maximo, label + ', maximo', errors);
+    if (!sourceKey.includes('::') || !name) errors.push(label + ': se requiere la clave estable del producto y el nombre del grupo.');
+    if (min == null || max == null || !Number.isInteger(min) || !Number.isInteger(max) || min < 0 || max < Math.max(1, min) || max > 999999999) {
+      errors.push(label + ': mínimo o máximo inválido.');
+    }
+    return { code: optionCode(row.codigo_grupo, label), menu_item_source_key: sourceKey, name,
+      min_selections: min ?? 0, max_selections: max ?? 1, sort_order: order(row, label), ...activeState(row, label, errors) };
+  });
+  const menuOptions: InventoryImportOption[] = optionalRows('OpcionesMenu').map((row, index) => {
+    const label = 'OpcionesMenu fila ' + (index + 2);
+    const name = text(row.nombre);
+    const price = optionalNumber(row.precio_adicional, label + ', precio_adicional', errors) ?? 0;
+    if (!name) errors.push(label + ': se requiere el nombre de la opción.');
+    if (price < 0 || price > 999999999999 || !Number.isInteger(price)) errors.push(label + ': precio adicional inválido.');
+    return { code: optionCode(row.codigo_opcion, label), group_code: optionCode(row.codigo_grupo, label), name,
+      additional_price: price, sort_order: order(row, label), ...activeState(row, label, errors) };
+  });
+  const optionConsumption: InventoryImportOptionComponent[] = optionalRows('ConsumoOpciones').map((row, index) => {
+    const label = 'ConsumoOpciones fila ' + (index + 2);
+    const itemCode = key(row.codigo_articulo);
+    const quantity = optionalNumber(row.cantidad_base, label + ', cantidad_base', errors) ?? 0;
+    const unit = units[text(row.unidad).toLowerCase()];
+    const discount = text(row.descontar_inventario).toLowerCase();
+    const article = articleByCode.get(itemCode);
+    if (!itemCode || !unit || quantity <= 0 || Number(quantity.toFixed(3)) !== quantity) errors.push(label + ': artículo, unidad o cantidad base inválida.');
+    if (!['sí', 'si', 'no'].includes(discount)) errors.push(label + ': descontar_inventario debe ser Sí o No.');
+    if (article && (article.usage_type !== 'consumable' || article.base_unit !== unit)) errors.push(label + ': el artículo debe ser consumible y usar su unidad base.');
+    return { option_code: optionCode(row.codigo_opcion, label), item_code: itemCode, quantity_base: quantity,
+      unit: unit ?? 'unit', controls_inventory: discount !== 'no' };
+  });
+
   const duplicates = <T>(values: T[], makeKey: (value: T) => string, label: string) => {
     const seen = new Set<string>();
     values.forEach((value) => { const valueKey = makeKey(value).toLocaleLowerCase(); if (seen.has(valueKey)) errors.push(`${label} duplicado: ${makeKey(value)}.`); seen.add(valueKey); });
@@ -199,7 +286,17 @@ export function parseInventoryWorkbook(input: ArrayBuffer | Uint8Array): ParsedI
   duplicates(presentations, (row) => `${row.item_code} / ${row.name}`, 'Presentación');
   duplicates(menuConsumption, (row) => `${row.menu_item_source_key} / ${row.item_code}`, 'Asociación de menú');
 
-  return { payload: { ...(configurationOnly ? { configuration_only: true } : {}), articles, presentations, menu_consumption: menuConsumption }, warnings: [...new Set(warnings)], errors: [...new Set(errors)] };
+  duplicates(optionGroups, (row) => row.code, 'Código de grupo');
+  duplicates(menuOptions, (row) => row.code, 'Código de opción');
+  duplicates(optionConsumption, (row) => row.option_code + ' / ' + row.item_code, 'Componente de opción');
+
+  const payload: InventoryImportPayload = {
+    ...(configurationOnly ? { configuration_only: true } : {}), articles, presentations, menu_consumption: menuConsumption,
+    ...(optionGroups.length ? { option_groups: optionGroups } : {}),
+    ...(menuOptions.length ? { menu_options: menuOptions } : {}),
+    ...(optionConsumption.length ? { option_consumption: optionConsumption } : {}),
+  };
+  return { payload, warnings: [...new Set(warnings)], errors: [...new Set(errors)] };
 }
 
 export function createInventoryTemplateWorkbook() {
@@ -218,7 +315,7 @@ type ConfigurationArticle = Omit<InventoryImportArticle, 'area' | 'initial_quant
   active: boolean;
 };
 
-export interface InventoryConfiguration {
+export interface InventoryConfiguration extends InventoryOptionSheets {
   custom_areas: { code: string; name: string; active: boolean }[];
   articles: ConfigurationArticle[];
   presentations: (InventoryImportPresentation & { active: boolean; matching_names: number })[];
@@ -284,6 +381,33 @@ export function createInventoryConfigurationWorkbook(config: InventoryConfigurat
       for (const row of rows) append('ConsumoMenu', row);
     }
   }
+  const exportedGroups = new Set<string>();
+  for (const group of config.option_groups ?? []) {
+    if (!group.menu_item_source_key.includes('::')) {
+      append('Pendientes', [group.code, group.menu_item_source_key, 'La clave de producto del grupo es incompatible con la importación.']);
+      continue;
+    }
+    exportedGroups.add(group.code);
+    append('GruposOpciones', [group.menu_item_source_key, group.code, group.name, group.min_selections,
+      group.max_selections, group.sort_order, group.active ? 'Sí' : 'No']);
+  }
+  const exportedOptions = new Set<string>();
+  for (const option of config.menu_options ?? []) {
+    if (!exportedGroups.has(option.group_code)) continue;
+    exportedOptions.add(option.code);
+    append('OpcionesMenu', [option.group_code, option.code, option.name, option.additional_price,
+      option.sort_order, option.active ? 'Sí' : 'No']);
+  }
+  for (const component of config.option_consumption ?? []) {
+    if (!exportedOptions.has(component.option_code)) continue;
+    const item = articles.get(component.item_code);
+    if (!item || item.usage_type !== 'consumable' || !item.areas.some((area) => area === 'bar' || area === 'kitchen')) {
+      append('Pendientes', [component.option_code, component.item_code, 'Componente de opción omitido. El artículo debe ser consumible de Barra o Cocina.']);
+      continue;
+    }
+    append('ConsumoOpciones', [component.option_code, component.item_code, component.quantity_base,
+      labels[component.unit], component.controls_inventory ? 'Sí' : 'No']);
+  }
   return book;
 }
 
@@ -299,7 +423,7 @@ export function createInventoryExportWorkbook(
 
   const headers = [
     'Producto', 'Categoría', 'Área de preparación', 'Visible', 'Disponible', 'Estado de la receta',
-    'Estado del costo', 'Origen del costo', 'Costo vigente', 'Precio de venta', 'Utilidad bruta', 'Margen bruto (%)',
+    'Estado del costo', 'Origen del costo', 'Costo vigente', 'Precio de venta', 'Utilidad bruta', 'Margen bruto (%)', 'Opciones seleccionadas',
   ];
   const costStatusLabels = { complete: 'Completo', partial: 'Parcial', pending: 'Pendiente' };
   const rows = profitability.map((row) => [
@@ -307,10 +431,11 @@ export function createInventoryExportWorkbook(
     inventoryMenuRecipeStatusLabels[row.status], costStatusLabels[row.cost_status],
     row.calculated_cost == null ? 'Desconocido' : 'Última compra real',
     row.calculated_cost, row.price, row.gross_profit, row.estimated_margin == null ? null : row.estimated_margin / 100,
+    row.selections ? formatRecipeSelections(row.selections) || 'Sin opciones seleccionadas' : null,
   ]);
   const sheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
-  sheet['!cols'] = [34, 20, 24, 12, 14, 23, 20, 24, 20, 20, 40, 32].map((wch) => ({ wch }));
-  sheet['!autofilter'] = { ref: `A1:L${rows.length + 1}` };
+  sheet['!cols'] = [34, 20, 24, 12, 14, 23, 20, 24, 20, 20, 40, 32, 42].map((wch) => ({ wch }));
+  sheet['!autofilter'] = { ref: `A1:M${rows.length + 1}` };
 
   const cop = '"COP " #,##0.00';
   for (const [index, row] of profitability.entries()) {

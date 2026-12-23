@@ -84,6 +84,10 @@ test('PostgreSQL aislado: inventario, permisos, conversiones, POS e idempotencia
     sql(readFileSync('supabase/migrations/202610120024_inventory_submission_receipt_history.sql', 'utf8'));
     sql(readFileSync('supabase/migrations/202612120001_inventory_configuration_export.sql', 'utf8'));
     sql(readFileSync('supabase/migrations/20261221035315_inventory_management_improvements.sql', 'utf8'));
+    for (const file of [
+      '202611220001_pos_preparation_print_jobs.sql','202611220002_pos_preparation_print_jobs_session.sql',
+      '202611220004_pos_print_atomic_operations.sql','20261222235532_inventory_recipe_options.sql',
+    ]) sql(readFileSync('supabase/migrations/' + file, 'utf8'));
     sql(`truncate public.inventory_realtime_events;`);
     sql(`insert into public.admin_users(email) values ('admin@test.invalid');
       insert into public.staff_profiles(email,full_name,is_active) values ('super@test.invalid','Superadmin',true),('cashier@test.invalid','Caja',true),('bar@test.invalid','Bar',true),('kitchen@test.invalid','Cocina',true),('waiter@test.invalid','Mesero',true),('inactive@test.invalid','Inactivo',false);
@@ -1026,6 +1030,102 @@ test('PostgreSQL aislado: inventario, permisos, conversiones, POS e idempotencia
         insert into public.pos_order_items(id,order_id,menu_item_source_key,product_name,product_slug,prep_area,quantity,unit_price,total_price,operational_status,delivered_at,created_by_email) values('${oldItem}','${oldOrder}','menu-soda','Soda','soda','bar',1,1000,1000,'delivered',now(),'waiter@test.invalid');`);
       assert.equal(sql(`select count(*) from public.inventory_pos_consumptions where pos_order_item_id='${oldItem}';`), '0');
       assert.equal(sql(`select count(*) from public.inventory_movements where order_item_id='${oldItem}';`), '0');
+    });
+    await t.test('opciones POS validan y congelan precio, consumo, impresión y reversión', () => {
+      const admin = 'admin@test.invalid', waiter = 'waiter@test.invalid', cashier = 'cashier@test.invalid';
+      const productKey = 'menu::recipe-options-test', orderId = randomUUID();
+      const testSessionId = JSON.parse(sql(login(waiter) + 'select public.pos_cash_ensure_session();')).id;
+      const item = (name) => command(admin, { action:'save_item', name, base_unit:'unit', precision_scale:0, areas:['kitchen'] });
+      const base = item('Base QA opciones'), choice = item('Ingrediente QA opciones'), costOnly = item('Costo QA opciones');
+      const untracked = item('Sin conteo QA opciones');
+      for (const tracked of [base,choice,costOnly]) {
+        command(cashier, { action:'initial_count', item_id:tracked.id, quantity:30, reason:'Prueba local' });
+      }
+      sql(`insert into public.menu_items(source_key,legacy_id,slug,hoja_origen,tipo,name,orden,precio_venta,visible,disponible)
+        values('${productKey}',9905,'recipe-options','test','Comida','Opciones QA',0,21000,false,true);
+        insert into public.pos_orders(id,sales_session_id,opened_by_email) values('${orderId}','${testSessionId}','${waiter}');`);
+      command(admin, { action:'save_recipe', menu_item_source_key:productKey, components:[{ item_id:base.id, quantity_base:2 }] });
+      const payload = {
+        articles: [], presentations: [], menu_consumption: [],
+        option_groups:[{ code:'QA_GROUP', menu_item_source_key:productKey, name:'Acompañamiento', min_selections:1, max_selections:1, sort_order:0, active:true }],
+        menu_options:[
+          { code:'QA_ADD', group_code:'QA_GROUP', name:'Adicional', additional_price:1500, sort_order:0, active:true },
+          { code:'QA_FREE', group_code:'QA_GROUP', name:'Gratis', additional_price:0, sort_order:1, active:true },
+          { code:'QA_INACTIVE', group_code:'QA_GROUP', name:'Inactiva', additional_price:0, sort_order:2, active:false },
+        ],
+        option_consumption:[[base,1,true],[choice,3,true],[costOnly,1,false],[untracked,1,true]].map(([article,quantity_base,controls_inventory]) => ({
+          option_code:'QA_ADD',item_code:article.import_code,unit:'unit',quantity_base,controls_inventory,
+        })),
+      };
+      const select = (email, expression) => JSON.parse(sql(login(email) + 'select ' + expression + ';'));
+      const importCommand = (request, preview) => select(admin,
+        `public.inventory_import_commit('${request}','${'7'.repeat(64)}',${quote(JSON.stringify(payload))}::jsonb,${quote(JSON.stringify(preview))}::jsonb)`);
+      const add = (codes, note='Sin sal') => `public.pos_add_recipe_item('${orderId}','${productKey}',1,${quote(note)},${quote(JSON.stringify(codes))}::jsonb)`;
+      const preview = previewImport(admin,payload);
+      assert.deepEqual(preview.errors, []);
+      assert.equal(preview.records.length, 8);
+      const shuffled = { ...preview, records:[] };
+      fails(login(admin) + `select public.inventory_import_commit('${randomUUID()}','${'7'.repeat(64)}',${quote(JSON.stringify(payload))}::jsonb,${quote(JSON.stringify(shuffled))}::jsonb);`, 'después de la vista previa');
+      const request = randomUUID();
+      assert.deepEqual(importCommand(request,preview),importCommand(request,preview));
+      const catalog = select(waiter,'public.pos_products_with_recipe_options()').find((row) => row.source_key===productKey);
+      assert.deepEqual(catalog.recipe_groups[0].options.map((option) => option.code), ['QA_ADD','QA_FREE']);
+      fails(login(waiter)+'select * from public.inventory_menu_option_components;', 'permission denied');
+      for (const codes of [[],['QA_INACTIVE'],['QA_ADD','QA_ADD'],['QA_FREE','QA_ADD'],['FOREIGN']]) {
+        fails(login(waiter) + 'select ' + add(codes) + ';', codes.length===0 || codes.length===2 && codes[0]!==codes[1] ? 'mínimo o máximo' : 'no disponibles');
+      }
+      const first = select(waiter,add(['QA_ADD']));
+      let merged = select(waiter,add(['QA_ADD']));
+      assert.equal(merged.id,first.id);
+      assert.equal(merged.quantity,2);
+      assert.equal(merged.total_price,45000);
+      assert.equal(merged.prep_area,'kitchen');
+      const earlyCancel = select(waiter,`public.pos_cancel_recipe_unit('${merged.id}',2,'${merged.updated_at}','Cliente')`);
+      assert.equal(earlyCancel[1].recipe_snapshot.selections[0].option_name,'Adicional');
+      merged = select(waiter,add(['QA_ADD']));
+      const free = select(waiter,add(['QA_FREE']));
+      assert.equal(free.unit_price,21000);
+      assert.notEqual(free.id,merged.id);
+      const differentNote = select(waiter,add(['QA_ADD'],'Otra nota'));
+      assert.notEqual(differentNote.id,merged.id);
+      fails(login(waiter) + `select public.pos_replace_recipe_item('${differentNote.id}','${productKey}',1,'','["QA_INACTIVE"]'::jsonb,'Cambio');`, 'no disponibles');
+      assert.equal(sql(`select operational_status from public.pos_order_items where id='${differentNote.id}';`),'draft');
+      const tamperId = randomUUID();
+      sql(login(waiter) + `insert into public.pos_order_items(id,order_id,menu_item_source_key,product_name,product_slug,prep_area,quantity,unit_price,total_price,notes,created_by_email,recipe_snapshot)
+        values('${tamperId}','${orderId}','${productKey}','Opciones QA','recipe-options','kitchen',1,1,1,'','${waiter}','{"option_codes":["QA_ADD"],"unit_price":1}');`);
+      assert.equal(sql(`select unit_price::integer from public.pos_order_items where id='${tamperId}';`),'22500');
+      fails(login(waiter) + `update public.pos_order_items set unit_price=1 where id='${tamperId}';`, 'históricos');
+
+      const expectedGroups = select(admin,`public.inventory_read(null,null,array['recipes'])->'option_groups'`).filter((g) => g.menu_item_source_key===productKey);
+      command(admin, { ...payload, action:'save_recipe_options', menu_item_source_key:productKey, expected_groups:expectedGroups,
+        menu_options:payload.menu_options.map((option) => option.code==='QA_ADD' ? { ...option, name:'Nuevo nombre', additional_price:4000 } : option),
+        option_consumption:payload.option_consumption.map((component) => ({ ...component, quantity_base:7 })),
+      });
+      const sent = select(waiter,`public.send_pos_drafts_with_print_jobs('${orderId}','${testSessionId}','${waiter}')`);
+      assert.equal(sent.find((line) => line.id===merged.id).recipe_snapshot.selections[0].option_name,'Adicional');
+      const ticket = JSON.parse(sql(`select ticket_snapshot from public.pos_preparation_print_jobs where order_id='${orderId}';`));
+      assert.equal(ticket.items.find((line) => line.id===merged.id).selections[0].option_name, 'Adicional');
+      sql(`update public.pos_order_items set operational_status='ready' where id='${merged.id}';`);
+      const deliver = `public.inventory_deliver_pos_item('${merged.id}',false)`;
+      select(waiter,deliver);
+      select(waiter,deliver);
+      const movements = JSON.parse(sql(`select jsonb_object_agg(item_id,quantity_delta) from public.inventory_movements where order_item_id='${merged.id}' and movement_type='pos_consumption';`));
+      assert.deepEqual(movements, { [base.id]:-6, [choice.id]:-6 });
+      const consumed = select(cashier,`public.inventory_get_pos_consumption('${merged.id}',1)`);
+      assert.equal(consumed.lines.length,2);
+      const resolutions = consumed.lines.map((line) => ({
+        consumption_line_id:line.consumption_line_id,classification:'returned',returned_quantity:line.quantity,
+      }));
+      const voidRequest = randomUUID();
+      const voidItem = `public.inventory_void_processed_item('${voidRequest}',${quote(JSON.stringify({
+        item_id:merged.id,reason:'Prueba local',void_quantity:1,resolutions,
+      }))}::jsonb)`;
+      const voided = select(cashier,voidItem);
+      assert.deepEqual(select(cashier,voidItem),voided);
+      assert.equal(voided[1].recipe_snapshot.selections[0].option_name,'Adicional');
+      assert.deepEqual(JSON.parse(sql(`select jsonb_object_agg(item_id,quantity_delta) from public.inventory_movements where order_item_id='${merged.id}' and movement_type='recoverable_return';`)), {
+        [base.id]:3, [choice.id]:3,
+      });
     });
   } finally {
     execFileSync(exe('pg_ctl'), ['-D', path.join(dir, 'data'), '-m', 'immediate', '-w', 'stop'], { ...opts, stdio: 'ignore' });
