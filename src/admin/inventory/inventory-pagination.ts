@@ -38,9 +38,9 @@ export function useInventoryPages<Row>(
   enabled = true,
 ) {
   const [navigation, setNavigation] = useState({ queryKey, page: 0, cursors: [null] as Array<InventoryCursor | null> });
-  const { page, cursors } = navigation.queryKey === queryKey
-    ? navigation
-    : { page: 0, cursors: [null] };
+  const firstPage = { queryKey, page: 0, cursors: [null] };
+  if (navigation.queryKey !== queryKey) setNavigation(firstPage);
+  const { page, cursors } = navigation.queryKey === queryKey ? navigation : firstPage;
   const cursor = cursors[page];
   const [result, setResult] = useState<{
     queryKey: string;
@@ -75,5 +75,6 @@ export function useInventoryPages<Row>(
     if (!last) return;
     setNavigation({ queryKey, cursors: [...cursors.slice(0, page + 1), cursorFor(last)], page: page + 1 });
   };
-  return { rows, page, loading, hasMore: matching?.data?.has_more ?? false, error: matching?.error, previous, next };
+  const reset = () => setNavigation(firstPage);
+  return { rows, page, loading, hasMore: matching?.data?.has_more ?? false, error: matching?.error, previous, next, reset };
 }
