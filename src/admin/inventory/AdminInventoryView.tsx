@@ -155,7 +155,13 @@ export function AdminInventoryView() {
             <Metric label="Bajo mínimo" value={String(metricItems.filter((item) => item.balance != null && item.minimum_quantity != null && item.balance < item.minimum_quantity).length)} tone="warn" />
             <Metric label="Pendientes de revisión" value={String(Number(data.pending_review_count ?? 0))} />
           </section>
-          <nav className="mt-7 flex gap-2 overflow-x-auto pb-2">{tabs.map((value) => <button key={value} onClick={() => setTab(value)} className={`${tabButton} ${tab === value ? 'border-cyanGlow/45 bg-cyanGlow/14 text-cyanGlow' : 'border-white/10 bg-white/[0.03] text-mist'}`}>{tabLabels[value]}</button>)}</nav>
+          <nav aria-label="Secciones de inventario" className="sticky top-[var(--admin-header-height,0px)] z-30 mt-7 flex gap-2 overflow-x-auto border-b border-white/10 bg-obsidian p-2">
+            {tabs.map((value) => (
+              <button key={value} type="button" onClick={() => setTab(value)} className={`${tabButton} ${tab === value ? 'border-cyanGlow/45 bg-cyanGlow/14 text-cyanGlow' : 'border-white/10 bg-white/[0.03] text-mist'}`}>
+                {tabLabels[value]}
+              </button>
+            ))}
+          </nav>
           {tab === 'stock' ? <StockTab data={data} usageItems={metricItems} usageType={stockUsageType} onUsageTypeChange={setStockUsageType} onReceive={(itemId) => { setSelectedReceiptSubmission(null); setSelectedItemId(itemId); setModal('receive'); }} onAdjust={(itemId) => { setSelectedItemId(itemId); setModal('adjust'); }} /> : null}
           {tab === 'receipts' ? <ReceiptsTab refreshVersion={versions.receipts} data={data} onReceive={() => { setSelectedReceiptSubmission(null); setSelectedItemId(null); setModal('receive'); }} /> : null}
           {tab === 'requests' ? <RequestsTab refreshVersion={versions.requests} data={data} area={operationalArea} busy={busy} onCreate={() => setModal('submit')} onRun={run} onReceive={(submission)=>{setSelectedItemId(null);setSelectedReceiptSubmission(submission);setModal('receive');}} /> : null}
