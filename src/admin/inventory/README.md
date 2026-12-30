@@ -29,7 +29,17 @@ La vista previa clasifica registros nuevos, actualizados y sin cambios. En los r
 
 Caja consulta existencias, último costo real de compra y valor contable rastreado, registra conteos iniciales/correcciones compensatorias, recibe compras y revisa reportes. Al recibir, selecciona una presentación, cantidad de paquetes y costo real por paquete; también puede usar unidad base con total de línea o costo unitario. La vista previa muestra conversión, total y costo base. Puede enlazar un gasto existente por UUID. La recepción nunca genera el gasto automáticamente. El costo sugerido de la presentación solo precarga el formulario y no cambia el costo vigente hasta registrar una recepción con costo conocido.
 
-Existencias permite buscar por nombre o código disponible, filtrar por área y estado y ordenar alfabéticamente. No se ordenan cantidades entre unidades base distintas. Cada tarjeta abre el conteo/corrección o la entrada con el artículo bloqueado; un artículo sin conteo inicial mantiene impedida la recepción. Los listados largos de configuración, presentaciones, recetas, reportes y entradas incluyen búsqueda sin cambiar el UUID seleccionado.
+Existencias permite buscar por nombre o código, filtrar por área, estado y falta de mínimos u objetivos, y ordenar por nombre, prioridad, existencia o costo. El orden por existencia compara cantidades dentro de cada unidad base. La fila de un artículo permite abrir su conteo inicial, corrección o recepción según corresponda.
+
+Los filtros se conservan al cambiar de pestaña y se pueden restablecer en cada vista. Los indicadores superiores abren el listado correspondiente. Las entradas muestran el pago y el total en el resumen, con observaciones y equivalencias por presentación en el detalle.
+
+Un reporte de conteo físico admite varios artículos de la misma área. Al revisarlo se muestra el saldo registrado en el momento del reporte, la cantidad observada y la diferencia cuando se conocen ambos valores. La aprobación sigue el flujo habitual.
+
+El historial permite filtrar por artículo, área asignada actualmente, movimiento, responsable y fechas de Bogotá. El CSV conserva sus columnas y respeta la selección. La consulta histórica proporciona referencias de pedidos y de líneas de solicitud cuando están disponibles. Los identificadores de compra o recepción que el servicio no devuelve quedan pendientes de una ampliación del contrato de lectura.
+
+La procedencia distingue la valoración inicial de una compra y el costo sugerido de una presentación del último costo comprado. El historial guarda si se registró un costo inicial. Distinguir un estimado de un costo inicial conocido requeriría registrar explícitamente esa procedencia.
+
+La búsqueda de entradas y reportes recorre páginas del servicio hasta completar la página de coincidencias. En historiales extensos, una búsqueda muy selectiva puede consultar varias páginas. Para mover esos filtros al servidor haría falta ampliar las lecturas existentes.
 
 ## Barra y cocina
 
