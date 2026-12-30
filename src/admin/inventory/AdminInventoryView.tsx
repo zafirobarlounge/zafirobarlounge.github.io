@@ -1,6 +1,7 @@
 import { formatRecipeSelections, recipeSelectionKey } from '../../shared/operations/recipeOptions';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronDown, CornerDownRight } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { AdminLayout } from '../AdminLayout';
 import { useModalScrollLock } from '../useModalScrollLock';
@@ -229,11 +230,11 @@ function isBelowMinimum(item: InventoryItem) {
 }
 
 function stockBadge(item: InventoryItem) {
-  if (item.balance == null) return ['Sin conteo inicial', 'bg-white/10 text-mist'];
-  if (item.balance < 0) return ['Negativa', 'bg-rose-300/15 text-rose-100'];
-  if (item.balance === 0) return ['Agotada', 'bg-orange-300/15 text-orange-100'];
-  if (isBelowMinimum(item)) return ['Bajo mínimo', 'bg-amberGlow/15 text-amber-100'];
-  return ['Disponible', 'bg-emerald-300/15 text-emerald-100'];
+  if (item.balance == null) return { label: 'Sin conteo inicial', tone: 'neutral' } as const;
+  if (item.balance < 0) return { label: 'Negativa', tone: 'danger' } as const;
+  if (item.balance === 0) return { label: 'Agotada', tone: 'orange' } as const;
+  if (isBelowMinimum(item)) return { label: 'Bajo mínimo', tone: 'warning' } as const;
+  return { label: 'Disponible', tone: 'success' } as const;
 }
 
 function StockTab({ data, metric, onReceive, onAdjust }: {
@@ -259,8 +260,20 @@ function StockTab({ data, metric, onReceive, onAdjust }: {
     const sharedStatus = status === 'active' || status === 'negative' || status === 'empty' ? 'all' : status;
     return filterInventoryStockItems(items, search, area, sharedStatus, order);
   }, [data.items, search, area, status, usageType, order, missingMinimum, missingTarget]);
-  const columns = ['Artículo', 'Área', 'Existencia', 'Mínimo', 'Objetivo', 'Reposición sugerida',
-    ...(data.can_manage ? ['Último costo unitario', 'Valor contable rastreado', 'Acciones'] : [])];
+  const sortBy = (next: InventoryStockOrder) => update({ order: next });
+  const columns = [
+    sortableColumn('Artículo', order, 'name_asc', 'name_desc', sortBy),
+    'Área',
+    sortableColumn('Existencia', order, 'balance_asc', 'balance_desc', sortBy, true),
+    { label: 'Mínimo', numeric: true },
+    { label: 'Objetivo', numeric: true },
+    { label: 'Reposición sugerida', numeric: true },
+    ...(data.can_manage ? [
+      sortableColumn('Último costo unitario', order, 'cost_asc', 'cost_desc', sortBy, true),
+      { label: 'Valor contable rastreado', numeric: true },
+      'Acciones',
+    ] : []),
+  ];
   return <section className="mt-4">
     <div className={sectionHeading}>
       <h2 className={sectionTitle}>Existencias actuales</h2>
@@ -273,34 +286,41 @@ function StockTab({ data, metric, onReceive, onAdjust }: {
       <Field label="Estado"><select aria-label="Filtrar existencias por estado" className={filterInput} value={status} onChange={(event) => update({ status: event.target.value as StockStatus })}>
         <option value="all">Todos</option><option value="active">Artículos activos</option><option value="uncounted">Sin conteo inicial</option><option value="low">Bajo mínimo</option><option value="empty">Agotados</option><option value="negative">Negativas</option><option value="in_stock">Con stock</option>
       </select></Field>
-      <Field label="Orden"><select aria-label="Ordenar existencias" className={filterInput} value={order} onChange={(event) => update({ order: event.target.value as InventoryStockOrder })}>
-        <option value="operational_priority">Prioridad operativa</option><option value="name_asc">Nombre A-Z</option><option value="name_desc">Nombre Z-A</option>
-        <option value="balance_asc">Existencia de menor a mayor</option><option value="balance_desc">Existencia de mayor a menor</option>
-        {data.can_manage && <><option value="cost_asc">Costo de menor a mayor</option><option value="cost_desc">Costo de mayor a menor</option></>}
-      </select></Field>
-      <div className="flex flex-col justify-center gap-1 text-sm">
-        <label><input type="checkbox" checked={missingMinimum} onChange={(event) => update({ missingMinimum: event.target.checked })} /> Sin mínimo</label>
-        <label><input type="checkbox" checked={missingTarget} onChange={(event) => update({ missingTarget: event.target.checked })} /> Sin objetivo</label>
+      <div className="lg:hidden">
+        <Field label="Orden"><select aria-label="Ordenar existencias" className={filterInput} value={order} onChange={(event) => sortBy(event.target.value as InventoryStockOrder)}>
+          <option value="operational_priority">Prioridad operativa</option><option value="name_asc">Nombre A-Z</option><option value="name_desc">Nombre Z-A</option>
+          <option value="balance_asc">Existencia de menor a mayor</option><option value="balance_desc">Existencia de mayor a menor</option>
+          {data.can_manage && <><option value="cost_asc">Costo de menor a mayor</option><option value="cost_desc">Costo de mayor a menor</option></>}
+        </select></Field>
+      </div>
+      <div className={checkboxFilters}>
+        <InventoryCheckbox label="Sin mínimo" checked={missingMinimum} onChange={(checked) => update({ missingMinimum: checked })} />
+        <InventoryCheckbox label="Sin objetivo" checked={missingTarget} onChange={(checked) => update({ missingTarget: checked })} />
       </div>
       <ResetFilters onClick={() => setFilters(stockDefaults)} />
     </div>
-    <p className="mt-2 text-xs text-mist">{filtered.length} de {data.items.length} artículos</p>
+    <div className={`${sectionHeading} mt-3`}>
+      <p className="text-xs text-mist">{filtered.length} de {data.items.length} artículos</p>
+      <button type="button" aria-pressed={order === 'operational_priority'}
+        className={`${tableButton} hidden aria-pressed:border-cyanGlow/45 aria-pressed:bg-cyanGlow/14 aria-pressed:text-cyanGlow lg:inline-flex`}
+        onClick={() => sortBy('operational_priority')}>Prioridad operativa</button>
+    </div>
     {filtered.length > 0 ? <InventoryTable label="Existencias" columns={columns}>
       {filtered.map((item) => {
-        const [statusLabel, statusStyle] = stockBadge(item);
+        const { label, tone } = stockBadge(item);
         const quantity = (value: number | null) => formatConfiguredInventoryQuantity(value, item.base_unit, item.precision_scale);
         const pending = Number(item.pending_incoming ?? 0);
         const suggested = item.balance == null || item.target_quantity == null ? null : Math.max(item.target_quantity - item.balance - pending, 0);
         return <tr key={item.id} className={tableRow}>
-          <InventoryCell label="Artículo" primary><strong className="text-ivory">{item.name}</strong><span className={`mt-1 block w-fit rounded-full px-2 py-0.5 text-xs ${statusStyle}`}>{statusLabel}</span></InventoryCell>
+          <InventoryCell label="Artículo" primary><strong className="text-ivory">{item.name}</strong><div className="mt-1"><InventoryTag tone={tone}>{label}</InventoryTag></div></InventoryCell>
           <InventoryCell label="Área">{item.areas.map((code) => inventoryAreaName(data.areas, code)).join(' · ') || 'Sin área'}</InventoryCell>
-          <InventoryCell label="Existencia"><strong className="text-ivory">{item.balance == null ? '—' : quantity(item.balance)}</strong></InventoryCell>
-          <InventoryCell label="Mínimo">{quantity(item.minimum_quantity)}</InventoryCell>
-          <InventoryCell label="Objetivo">{quantity(item.target_quantity)}</InventoryCell>
-          <InventoryCell label="Reposición sugerida">{suggested == null ? '—' : quantity(suggested)}{pending > 0 && <span className="block text-xs">Pendiente: {quantity(pending)}</span>}</InventoryCell>
+          <InventoryCell label="Existencia" numeric><strong className="text-ivory">{item.balance == null ? '—' : quantity(item.balance)}</strong></InventoryCell>
+          <InventoryCell label="Mínimo" numeric>{quantity(item.minimum_quantity)}</InventoryCell>
+          <InventoryCell label="Objetivo" numeric>{quantity(item.target_quantity)}</InventoryCell>
+          <InventoryCell label="Reposición sugerida" numeric>{suggested == null ? '—' : quantity(suggested)}{pending > 0 && <span className="block text-xs">Pendiente: {quantity(pending)}</span>}</InventoryCell>
           {data.can_manage && <>
-            <InventoryCell label="Último costo unitario">{item.last_unit_cost == null ? 'Sin compra con costo' : unitMoney(item.last_unit_cost)}</InventoryCell>
-            <InventoryCell label="Valor contable rastreado">{item.inventory_value == null ? 'Sin valoración conocida' : money(item.inventory_value)}</InventoryCell>
+            <InventoryCell label="Último costo unitario" numeric>{item.last_unit_cost == null ? 'Sin compra con costo' : unitMoney(item.last_unit_cost)}</InventoryCell>
+            <InventoryCell label="Valor contable rastreado" numeric>{item.inventory_value == null ? 'Sin valoración conocida' : money(item.inventory_value)}</InventoryCell>
             <InventoryCell label="Acciones"><div className="flex flex-wrap gap-1.5">
               <button type="button" className={tableButton} onClick={() => onAdjust(item.id)}>{item.tracking_started_at == null ? 'Conteo inicial' : 'Corregir'}</button>
               <button type="button" className={tableButton} disabled={item.tracking_started_at == null} onClick={() => onReceive(item.id)}>Entrada</button>
@@ -350,7 +370,7 @@ function ReceiptsTab({ data, onReceive, refreshVersion }: { data: InventoryData;
         <option value="all">Todos</option><option value="paid">Pagadas</option><option value="pending">Pendientes</option><option value="legacy_unlinked">Histórico sin pago registrado</option>
       </select></Field>
       <DateRange from={from} to={to} onChange={update} />
-      <ResetFilters onClick={() => setFilters(receiptDefaults)} />
+      <ResetFilters onClick={() => { setFilters(receiptDefaults); pages.reset(); }} />
     </div>
     {invalidRange ? <PageError message="La fecha inicial debe ser anterior o igual a la fecha final." /> : <PageResults pages={pages} loadingLabel="Cargando entradas…" empty="No hay entradas con estos filtros.">
       <div className="mt-3 space-y-2">
@@ -358,15 +378,17 @@ function ReceiptsTab({ data, onReceive, refreshVersion }: { data: InventoryData;
           const total = receipt.total_cost ?? receipt.purchase?.total_amount;
           const articleCount = new Set(receipt.lines.map((line) => line.item_id)).size;
           const paymentLabel = receipt.purchase ? purchasePaymentLabel(receipt.purchase) : 'Pago sin registrar';
-          return <details key={receipt.id} className="group rounded-xl border border-white/10 bg-white/[0.025]">
-            <summary className="grid cursor-pointer list-none grid-cols-2 items-center gap-2 p-3 text-sm text-mist lg:grid-cols-[1.2fr_1.2fr_1fr_auto_1fr_1.4fr_auto] [&::-webkit-details-marker]:hidden">
+          const paymentStatus = receipt.purchase?.payment_status;
+          const tone = paymentStatus === 'paid' ? 'success' : paymentStatus === 'pending' ? 'warning' : 'neutral';
+          return <details key={receipt.id} className={`${panelSurface} group`}>
+            <summary className={`${disclosureSummary} grid grid-cols-2 items-center gap-x-3 gap-y-2 px-3 py-2.5 text-sm text-mist lg:grid-cols-[1.2fr_1.2fr_1fr_auto_1fr_1.4fr_auto]`}>
               <time dateTime={receipt.received_at}>{dateTime(receipt.received_at)}</time>
               <strong className="break-words text-ivory">{receipt.supplier || 'Proveedor sin registrar'}</strong>
               <span className="break-words">{receipt.document_reference || 'Sin documento'}</span>
               <span>{articleCount} {articleCount === 1 ? 'artículo' : 'artículos'}</span>
-              <strong className="text-cyanGlow">{total == null ? 'Costo sin registrar' : money(total)}</strong>
-              <span>{paymentLabel}</span>
-              <span className="col-span-2 text-cyanGlow lg:col-span-1"><span className="group-open:hidden">Ver detalle</span><span className="hidden group-open:inline">Ocultar detalle</span></span>
+              <strong className="tabular-nums text-cyanGlow lg:text-right">{total == null ? 'Costo sin registrar' : money(total)}</strong>
+              <span><InventoryTag tone={tone}>{paymentLabel}</InventoryTag></span>
+              <span className={`${disclosureAction} col-span-2 lg:col-span-1`}><DisclosureChevron /><span className="group-open:hidden">Ver detalle</span><span className="hidden group-open:inline">Ocultar detalle</span></span>
             </summary>
             <div className="space-y-2 border-t border-white/10 p-3 text-sm text-mist">
               <p className="break-words">{receipt.received_by}{receipt.purchase && ` · Compra #${receipt.purchase.id.slice(0, 8)} · ${purchaseLinkLabel(receipt.purchase)}`}{receipt.expense_movement_id && ` · Gasto #${receipt.expense_movement_id.slice(0, 8)}`}</p>
@@ -379,11 +401,15 @@ function ReceiptsTab({ data, onReceive, refreshVersion }: { data: InventoryData;
                   ? line.submission_allocations.reduce((sum, allocation) => sum + Number(allocation.applied_quantity), 0)
                   : Number(line.applied_submission_quantity ?? 0);
                 const excess = Math.max(Number(line.base_quantity) - applied, 0);
-                return <div key={line.id} className="space-y-1 rounded-lg bg-black/20 px-3 py-2">
+                return <div key={line.id} className={`${insetSurface} space-y-1 px-3 py-2`}>
                   <p className="font-semibold text-ivory">{receiptItem?.name ?? line.item_id} · {line.presentation_name_snapshot || 'Unidad base directa'}</p>
                   <p>{line.package_quantity != null && line.content_per_package_snapshot != null && <>{inventoryDecimal.format(line.package_quantity)} envases × {quantity(line.content_per_package_snapshot)} = </>}<strong>{quantity(line.base_quantity)} recibidos</strong></p>
                   {(line.submission_line_id || applied > 0) && <p>Aplicado a solicitudes: {quantity(applied)}{excess > 0 && ` · Excedente: ${quantity(excess)}`}</p>}
-                  <p className="text-xs">Por presentación: {line.actual_package_cost == null ? '—' : money(line.actual_package_cost)} · Total: {line.line_total_cost == null ? '—' : money(line.line_total_cost)} · Por unidad base: {line.base_unit_cost == null ? '—' : unitMoney(line.base_unit_cost)}</p>
+                  <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3 sm:text-right">
+                    <div><dt>Por presentación</dt><dd className="tabular-nums text-ivory">{line.actual_package_cost == null ? '—' : money(line.actual_package_cost)}</dd></div>
+                    <div><dt>Total</dt><dd className="tabular-nums text-ivory">{line.line_total_cost == null ? '—' : money(line.line_total_cost)}</dd></div>
+                    <div><dt>Por unidad base</dt><dd className="tabular-nums text-ivory">{line.base_unit_cost == null ? '—' : unitMoney(line.base_unit_cost)}</dd></div>
+                  </dl>
                 </div>;
               })}
             </div>
@@ -467,14 +493,14 @@ function RequestsTab({ data, area, busy, onCreate, onRun, onReceive, refreshVers
         <option value="all">Todos</option>{Object.entries(inventoryStatusLabels).filter(([value]) => scope === 'all' || activeStatuses.includes(value)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></Field>
       <AreaFilter data={data} value={areaFilter} disabled={Boolean(area)} onChange={(value) => update({ area: value })} />
-      <ResetFilters onClick={() => setFilters({ ...requestDefaults, area: area ?? 'all' })} />
+      <ResetFilters onClick={() => { setFilters({ ...requestDefaults, area: area ?? 'all' }); pages.reset(); }} />
     </div>
     <PageResults pages={pages} loadingLabel="Cargando solicitudes…" empty="No hay reportes con estos filtros.">
       <div className="mt-3 space-y-2">
         {pages.rows.map((entry) => {
           const canEdit = data.can_manage && reviewStatuses.includes(entry.status);
           const history = receiptHistory?.key === replenishmentLineKey ? receiptHistory.entries : null;
-          return <article key={entry.id} className="relative overflow-hidden rounded-xl border border-white/10 bg-white/[0.025] px-3 py-2 pl-4">
+          return <article key={entry.id} className={`${panelSurface} relative overflow-hidden px-3 py-2 pl-4`}>
             <InventorySubmissionStage kind={entry.kind} status={entry.status} compact />
             <div className={sectionHeading}>
               <div><p className="font-semibold text-ivory">{submissionKindLabels[entry.kind]} · {inventoryAreaName(data.areas, entry.area)}</p><p className="break-all text-xs text-mist">{dateTime(entry.created_at)} · {entry.created_by}</p></div>
@@ -507,12 +533,12 @@ function SubmissionLineDetails({ data, entry, line, applications, receiptHistory
   const requested = Number(line.requested_quantity ?? 0);
   const receiptSummary=summarizeInventorySubmissionReceiptApplications(line,applications);
   const unit=item?.base_unit??parsedNotes.presentation?.content_unit??'unit'; const precision=item?.precision_scale??3;
-  if(entry.kind==='replenishment') return <div className="rounded-[0.9rem] bg-black/20 p-3 text-sm"><strong className="text-ivory">{line.item_name}</strong>{parsedNotes.presentation?<div className="mt-1 text-mist"><p>Presentación solicitada: {parsedNotes.presentation.package_quantity} × {parsedNotes.presentation.presentation_name}</p><p>Equivale a: {formatInventoryQuantity(requested,unit,precision)}</p></div>:null}<div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 rounded-[0.7rem] border border-white/8 bg-black/15 p-3 text-xs"><p className="text-mist">Solicitado<strong className="mt-1 block text-ivory">{formatInventoryQuantity(requested,unit,precision)}</strong></p><p className="text-mist">Aprobado<strong className="mt-1 block text-ivory">{receiptSummary.approved_quantity==null?'Pendiente':formatInventoryQuantity(receiptSummary.approved_quantity,unit,precision)}</strong></p><p className="text-mist">Recibido<strong className="mt-1 block text-emerald-200">{formatInventoryQuantity(receiptSummary.received_quantity,unit,precision)}</strong></p><p className="text-mist">Pendiente por recibir<strong className="mt-1 block text-cyanGlow">{receiptSummary.pending_quantity==null?'Pendiente de aprobación':formatInventoryQuantity(receiptSummary.pending_quantity,unit,precision)}</strong></p></div>{parsedNotes.notes?<p className="mt-2 text-xs text-mist">{parsedNotes.notes}</p>:null}<details className="mt-3 rounded-[0.7rem] border border-white/8 bg-white/[0.025] px-3 py-2"><summary className="cursor-pointer text-xs font-semibold text-cyanGlow">Historial de recepciones{receiptHistoryLoading?'':` · ${applications.length}`}</summary>{receiptHistoryLoading?<p className="mt-2 text-xs text-mist">Cargando historial…</p>:applications.length?<div className="mt-2 space-y-2 border-t border-white/8 pt-2">{applications.map((application)=><div key={`${application.receipt_id}-${application.receipt_line_id}`} className="text-xs text-mist"><p className="font-semibold text-ivory">{dateTime(application.received_at)} · {formatInventoryQuantity(Number(application.applied_quantity),unit,precision)}</p><p className="mt-1">Presentación: {application.presentation_name_snapshot??'Unidad base directa'}{application.package_quantity==null?'':` · ${application.package_quantity} envase(s)`}</p><p className="mt-1">{application.purchase_id?`Compra ${application.purchase_id.slice(0,8)}`:application.document_reference?`Documento ${application.document_reference}`:`Recepción ${application.receipt_id.slice(0,8)}`}</p></div>)}</div>:<p className="mt-2 text-xs text-mist">Aún no hay recepciones vinculadas.</p>}</details></div>;
+  if(entry.kind==='replenishment') return <div className={`${insetSurface} p-3 text-sm`}><strong className="text-ivory">{line.item_name}</strong>{parsedNotes.presentation?<div className="mt-1 text-mist"><p>Presentación solicitada: {parsedNotes.presentation.package_quantity} × {parsedNotes.presentation.presentation_name}</p><p>Equivale a: {formatInventoryQuantity(requested,unit,precision)}</p></div>:null}<div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 rounded-[0.7rem] border border-white/8 bg-black/15 p-3 text-xs"><p className="text-mist">Solicitado<strong className="mt-1 block text-ivory">{formatInventoryQuantity(requested,unit,precision)}</strong></p><p className="text-mist">Aprobado<strong className="mt-1 block text-ivory">{receiptSummary.approved_quantity==null?'Pendiente':formatInventoryQuantity(receiptSummary.approved_quantity,unit,precision)}</strong></p><p className="text-mist">Recibido<strong className="mt-1 block text-emerald-200">{formatInventoryQuantity(receiptSummary.received_quantity,unit,precision)}</strong></p><p className="text-mist">Pendiente por recibir<strong className="mt-1 block text-cyanGlow">{receiptSummary.pending_quantity==null?'Pendiente de aprobación':formatInventoryQuantity(receiptSummary.pending_quantity,unit,precision)}</strong></p></div>{parsedNotes.notes?<p className="mt-2 text-xs text-mist">{parsedNotes.notes}</p>:null}<details className={`${insetSurface} group mt-2 px-3 py-2`}><summary className={`${disclosureSummary} ${disclosureAction}`}><DisclosureChevron /> Historial de recepciones{receiptHistoryLoading?'':` · ${applications.length}`}</summary>{receiptHistoryLoading?<p className="mt-2 text-xs text-mist">Cargando historial…</p>:applications.length?<div className="mt-2 space-y-2 border-t border-white/8 pt-2">{applications.map((application)=><div key={`${application.receipt_id}-${application.receipt_line_id}`} className="text-xs text-mist"><p className="font-semibold text-ivory">{dateTime(application.received_at)} · {formatInventoryQuantity(Number(application.applied_quantity),unit,precision)}</p><p className="mt-1">Presentación: {application.presentation_name_snapshot??'Unidad base directa'}{application.package_quantity==null?'':` · ${application.package_quantity} envase(s)`}</p><p className="mt-1">{application.purchase_id?`Compra ${application.purchase_id.slice(0,8)}`:application.document_reference?`Documento ${application.document_reference}`:`Recepción ${application.receipt_id.slice(0,8)}`}</p></div>)}</div>:<p className="mt-2 text-xs text-mist">Aún no hay recepciones vinculadas.</p>}</details></div>;
   const observed = line.observed_quantity;
   const registered = line.reference_balance;
   const difference = observed == null || registered == null ? null : Number(observed) - Number(registered);
   const quantity = (value: number | null) => value == null ? '—' : formatInventoryQuantity(value, unit, precision);
-  return <div className="grid grid-cols-2 items-start gap-2 rounded-lg bg-black/20 px-3 py-2 text-sm text-mist lg:grid-cols-[minmax(8rem,1fr)_repeat(4,minmax(0,auto))]">
+  return <div className={`${insetSurface} grid grid-cols-2 items-start gap-2 px-3 py-2 text-sm text-mist lg:grid-cols-[minmax(8rem,1fr)_repeat(4,minmax(0,auto))]`}>
     <div className="col-span-2 lg:col-span-1"><strong className="text-ivory">{line.item_name}</strong>{parsedNotes.notes && <p className="break-words text-xs">{parsedNotes.notes}</p>}</div>
     <p>Existencia registrada<strong className="block text-ivory">{quantity(registered)}</strong></p>
     {entry.kind === 'count' ? <>
@@ -524,11 +550,21 @@ function SubmissionLineDetails({ data, entry, line, applications, receiptHistory
   </div>;
 }
 
-const historyDefaults = { item: '', area: 'all', movement: '', actor: '', from: '', to: '' };
+type HistorySortField = 'date' | 'item' | 'movement' | 'quantity' | 'cost' | 'actor';
+const historySortFields: InventorySortField<HistorySortField>[] = [
+  { field: 'date', label: 'Fecha' },
+  { field: 'item', label: 'Artículo' },
+  { field: 'movement', label: 'Movimiento' },
+  { field: 'quantity', label: 'Cantidad', numeric: true },
+  { field: 'cost', label: 'Costo rastreado', numeric: true },
+  { field: 'actor', label: 'Responsable' },
+];
+const historyDefaults = { item: '', area: 'all', movement: '', actor: '', from: '', to: '', order: 'date:desc' as InventoryOrder<HistorySortField> };
+const historyPageSize = 50;
 
 function previousInventoryMonth(month: string) {
   const [year, number] = month.split('-').map(Number);
-  return number === 1 ? `${year - 1}-12` : `${year}-${String(number - 1).padStart(2, '0')}`;
+  return number === 1 ? `${String(year - 1).padStart(4, '0')}-12` : `${String(year).padStart(4, '0')}-${String(number - 1).padStart(2, '0')}`;
 }
 
 function MovementReference({ row }: { row: InventoryMovement }) {
@@ -556,7 +592,7 @@ function HistoryTab({ data, refreshVersion }: { data: InventoryData; refreshVers
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const update = (patch: Partial<typeof filters>) => { setExportError(null); setFilters((current) => ({ ...current, ...patch })); };
-  const { item, area, movement, actor, from, to } = filters;
+  const { item, area, movement, actor, from, to, order } = filters;
   const dateRange = Boolean(from || to);
   const newestMonth = dateRange ? (to || (from > bogotaToday() ? from : bogotaToday())).slice(0, 7) : month;
   const oldestMonth = from ? from.slice(0, 7) : newestMonth;
@@ -572,7 +608,59 @@ function HistoryTab({ data, refreshVersion }: { data: InventoryData; refreshVers
   }, [from, to, item, area, movement, actor, items]);
   const filtered = Boolean(dateRange || item || area !== 'all' || movement || actor.trim());
 
-  const loadPage = useCallback((cursor: InventoryCursor | null, isCurrent: () => boolean) => {
+  const months = useMemo(() => new Map<string, Promise<InventoryMovement[]>>(), [newestMonth, oldestMonth, refreshVersion, data.can_manage]);
+  const loadOrderedRows = useMemo(() => {
+    let orderedRows: InventoryMovement[] | undefined;
+    const [field, direction] = order.split(':');
+    const descending = direction === 'desc';
+
+    return async (isCurrent: () => boolean) => {
+      if (orderedRows) return orderedRows;
+      const rows: InventoryMovement[] = [];
+      for (let currentMonth = newestMonth; currentMonth >= oldestMonth && isCurrent(); currentMonth = previousInventoryMonth(currentMonth)) {
+        const key = currentMonth;
+        let monthRows = months.get(key);
+        if (!monthRows) {
+          monthRows = loadInventoryMovementExport(key).catch((reason) => {
+            months.delete(key);
+            throw reason;
+          });
+          months.set(key, monthRows);
+        }
+        for (const row of await monthRows) {
+          if (matches(row)) rows.push(row);
+        }
+      }
+      if (!isCurrent()) return [];
+      // The export already returns each month in descending date and ID order.
+      orderedRows = field === 'date' ? rows.reverse() : rows.sort((a, b) => {
+        switch (field) {
+          case 'item':
+            return compareInventoryText(items.get(a.item_id)?.name ?? a.item_name, items.get(b.item_id)?.name ?? b.item_name, descending);
+          case 'movement':
+            return compareInventoryText(movementLabels[a.movement_type] ?? a.movement_type, movementLabels[b.movement_type] ?? b.movement_type, descending);
+          case 'actor':
+            return compareInventoryText(a.actor, b.actor, descending);
+          case 'quantity':
+            return compareInventoryQuantities(a.quantity_delta, b.quantity_delta, a.base_unit_snapshot, b.base_unit_snapshot, descending);
+          case 'cost':
+            return compareInventoryNumbers(a.tracked_value_delta == null ? null : Math.abs(a.tracked_value_delta),
+              b.tracked_value_delta == null ? null : Math.abs(b.tracked_value_delta), descending);
+          default:
+            return 0;
+        }
+      });
+      return orderedRows;
+    };
+  }, [order, newestMonth, oldestMonth, matches, items, months]);
+
+  const defaultOrder = order === historyDefaults.order;
+  const loadPage = useCallback(async (cursor: InventoryCursor | null, isCurrent: () => boolean) => {
+    if (!defaultOrder) {
+      const rows = await loadOrderedRows(isCurrent);
+      const start = cursor ? rows.findIndex((row) => row.id === cursor.id) + 1 : 0;
+      return { rows: rows.slice(start, start + historyPageSize), has_more: rows.length > start + historyPageSize };
+    }
     if (!filtered) return loadInventoryMovementsPage(month, cursor);
     const load = async (before: InventoryCursor | null) => {
       const cursorMonth = before ? bogotaDate(before.timestamp).slice(0, 7) : newestMonth;
@@ -582,10 +670,10 @@ function HistoryTab({ data, refreshVersion }: { data: InventoryData; refreshVers
       }
       return { rows: [], has_more: false };
     };
-    return loadFilteredInventoryPage(load, cursor, movementCursor, matches, 50, isCurrent);
-  }, [filtered, month, newestMonth, oldestMonth, matches]);
+    return loadFilteredInventoryPage(load, cursor, movementCursor, matches, historyPageSize, isCurrent);
+  }, [defaultOrder, loadOrderedRows, filtered, month, newestMonth, oldestMonth, matches]);
 
-  const pages = useInventoryPages(JSON.stringify([month, filters]), refreshVersion, loadPage, movementCursor, !invalidRange);
+  const pages = useInventoryPages(JSON.stringify([month, filters, defaultOrder ? null : refreshVersion]), refreshVersion, loadPage, movementCursor, !invalidRange);
   const exportCsv = async () => {
     setExporting(true);
     setExportError(null);
@@ -608,7 +696,10 @@ function HistoryTab({ data, refreshVersion }: { data: InventoryData; refreshVers
       setExporting(false);
     }
   };
-  const columns = ['Fecha', 'Artículo', 'Movimiento', 'Cantidad', ...(data.can_manage ? ['Costo rastreado'] : []), 'Responsable', 'Referencia'];
+  const sortFields = historySortFields.filter(({ field }) => field !== 'cost' || data.can_manage);
+  const sortBy = (next: InventoryOrder<HistorySortField>) => update({ order: next });
+  const columns = [...sortFields.map(({ field, label, numeric }) =>
+    sortableColumn(label, order, `${field}:asc`, `${field}:desc`, sortBy, numeric)), 'Referencia'];
   return <section className="mt-4">
     <div className={sectionHeading}><h2 className={sectionTitle}>Historial inmutable</h2>
       <button className={ghostButton} disabled={exporting || invalidRange} onClick={() => void exportCsv()}>{exporting ? 'Exportando…' : 'Exportar CSV'}</button>
@@ -622,11 +713,12 @@ function HistoryTab({ data, refreshVersion }: { data: InventoryData; refreshVers
         <option value="">Todos</option>{Object.entries(movementLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></Field>
       <Field label="Responsable"><input className={filterInput} value={actor} onChange={(event) => update({ actor: event.target.value })} /></Field>
-      <ResetFilters onClick={() => { setMonth(inventoryMonthValue()); setFilters(historyDefaults); setExportError(null); }} />
+      <MobileInventoryOrder<HistorySortField> label="Ordenar historial" options={sortFields} value={order} onChange={sortBy} />
+      <ResetFilters onClick={() => { setMonth(inventoryMonthValue()); setFilters(historyDefaults); setExportError(null); pages.reset(); }} />
     </div>
     {exportError && <PageError message={exportError} />}
     {invalidRange ? <PageError message="La fecha inicial debe ser anterior o igual a la fecha final." /> :
-      <PageResults pages={pages} loadingLabel="Cargando movimientos…" empty="No hay movimientos con estos filtros.">
+      <PageResults pages={pages} loadingLabel="Cargando movimientos…" empty="No hay movimientos con estos filtros." keepChildren>
         <InventoryTable label="Historial de movimientos" columns={columns}>
           {pages.rows.map((row) => {
             const article = items.get(row.item_id);
@@ -637,8 +729,8 @@ function HistoryTab({ data, refreshVersion }: { data: InventoryData; refreshVers
               <InventoryCell label="Fecha"><time dateTime={row.occurred_at}>{dateTime(row.occurred_at)}</time></InventoryCell>
               <InventoryCell label="Artículo"><strong className="text-ivory">{article?.name ?? row.item_name}</strong></InventoryCell>
               <InventoryCell label="Movimiento"><span className="text-ivory">{movementLabels[row.movement_type] ?? row.movement_type}</span><span className="block text-xs">{row.reason}</span></InventoryCell>
-              <InventoryCell label="Cantidad"><strong className={quantity < 0 ? 'text-rose-200' : 'text-emerald-200'}>{quantity > 0 ? '+' : ''}{formatInventoryQuantity(quantity, row.base_unit_snapshot, article?.precision_scale)}</strong></InventoryCell>
-              {data.can_manage && <InventoryCell label="Costo rastreado">{row.tracked_value_delta == null ? 'Sin costo conocido' : money(Math.abs(Number(row.tracked_value_delta)))}
+              <InventoryCell label="Cantidad" numeric><strong className={quantity < 0 ? 'text-rose-200' : 'text-emerald-200'}>{quantity > 0 ? '+' : ''}{formatInventoryQuantity(quantity, row.base_unit_snapshot, article?.precision_scale)}</strong></InventoryCell>
+              {data.can_manage && <InventoryCell label="Costo rastreado" numeric>{row.tracked_value_delta == null ? 'Sin costo conocido' : money(Math.abs(Number(row.tracked_value_delta)))}
                 {row.unit_cost_snapshot != null && costOrigin && <span className={`block text-xs ${row.movement_type === 'initial_count' ? 'text-amber-100' : 'text-emerald-200'}`}>{costOrigin}</span>}
               </InventoryCell>}
               <InventoryCell label="Responsable">{row.actor}</InventoryCell>
@@ -766,7 +858,17 @@ function MenuRecipesTab({ data, onConfigure }: { data: InventoryData; onConfigur
     const bound = descending ? 'max' : 'min';
     return compareInventoryNumbers(recipeRange(a, sortField)[bound], recipeRange(b, sortField)[bound], descending) || byName;
   });
-  const columns = ['Producto', 'Categoría', 'Área', 'Estado de receta', 'Costo vigente', 'Precio de venta', 'Utilidad bruta', 'Margen bruto', 'Acciones'];
+  const sortBy = (next: string) => update({ order: next });
+  const sortColumn = (label: string, field: RecipeMetric | 'name') =>
+    sortableColumn(label, order, `${field}:asc`, `${field}:desc`, sortBy, field !== 'name');
+  const columns = [
+    sortColumn('Producto', 'name'), 'Categoría', 'Área', 'Estado de receta',
+    sortColumn('Costo vigente', 'calculated_cost'),
+    sortColumn('Precio de venta', 'price'),
+    sortColumn('Utilidad bruta', 'gross_profit'),
+    sortColumn('Margen bruto', 'estimated_margin'),
+    'Acciones',
+  ];
   return <section className="mt-4">
     <h2 className={sectionTitle}>Consumo del menú</h2>
     <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
@@ -796,9 +898,11 @@ function MenuRecipesTab({ data, onConfigure }: { data: InventoryData; onConfigur
       <Field label="Rango de margen"><select className={filterInput} value={margin} onChange={(event) => update({ margin: event.target.value })}>
         <option value="all">Todos</option>{[...marginBands, unknownMargin].map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
       </select></Field>
-      <Field label="Orden"><select className={filterInput} value={order} onChange={(event) => update({ order: event.target.value })}>
-        {recipeSortableFields.flatMap(({ field, label }) => [<option key={`${field}:asc`} value={`${field}:asc`}>{label} · ascendente</option>, <option key={`${field}:desc`} value={`${field}:desc`}>{label} · descendente</option>])}
-      </select></Field>
+      <div className="lg:hidden">
+        <Field label="Orden"><select aria-label="Ordenar consumo del menú" className={filterInput} value={order} onChange={(event) => sortBy(event.target.value)}>
+          {recipeSortableFields.flatMap(({ field, label }) => [<option key={`${field}:asc`} value={`${field}:asc`}>{label} · ascendente</option>, <option key={`${field}:desc`} value={`${field}:desc`}>{label} · descendente</option>])}
+        </select></Field>
+      </div>
       <ResetFilters onClick={() => setFilters(recipeDefaults)} />
     </div>
     {catalogError && <PageError message="No se pudieron consultar las subcategorías del catálogo." />}
@@ -806,14 +910,14 @@ function MenuRecipesTab({ data, onConfigure }: { data: InventoryData; onConfigur
       {filtered.map((group) => {
         const product = group[0];
         const expanded = Boolean(expandedProducts[product.source_key]);
-        const detailId = `recipe-combinations-${product.source_key}`;
         return <Fragment key={product.source_key}>
           <tr className={tableRow}>
             <InventoryCell label="Producto" primary>
               <strong className="text-ivory">{product.name}</strong>
-              {product.selections ? <button type="button" aria-expanded={expanded} aria-controls={expanded ? detailId : undefined} className="mt-1 block text-xs text-cyanGlow hover:underline"
+              {product.selections ? <button type="button" aria-expanded={expanded} className={`${disclosureAction} mt-1 flex w-fit`}
                 onClick={() => setExpandedProducts((current) => ({ ...current, [product.source_key]: !expanded }))}>
-                {expanded ? 'Ocultar' : 'Ver'} {group.length} {group.length === 1 ? 'combinación' : 'combinaciones'}
+                <ChevronDown aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+                <span>{expanded ? 'Ocultar' : 'Ver'} {group.length} {group.length === 1 ? 'combinación' : 'combinaciones'}</span>
               </button> : <span className="block text-xs">{inventoryRecipeIngredients(product.components)}</span>}
             </InventoryCell>
             <InventoryCell label="Categoría">{product.category}{product.subcategory && <span className="block text-xs">{product.subcategory}</span>}</InventoryCell>
@@ -821,44 +925,44 @@ function MenuRecipesTab({ data, onConfigure }: { data: InventoryData; onConfigur
             <InventoryCell label="Estado de receta"><div className="flex flex-wrap gap-1">
               {[...new Set(group.map((row) => row.status))].map((value) => <InventoryRecipeStatusBadge key={value} status={value} />)}
             </div></InventoryCell>
-            <InventoryCell label="Costo vigente"><RecipeRange group={group} field="calculated_cost" /></InventoryCell>
-            <InventoryCell label="Precio de venta"><RecipeRange group={group} field="price" /></InventoryCell>
-            <InventoryCell label="Utilidad bruta"><RecipeRange group={group} field="gross_profit" /></InventoryCell>
-            <InventoryCell label="Margen bruto"><RecipeRange group={group} field="estimated_margin" /></InventoryCell>
+            <InventoryCell label="Costo vigente" numeric><RecipeRange group={group} field="calculated_cost" /></InventoryCell>
+            <InventoryCell label="Precio de venta" numeric><RecipeRange group={group} field="price" /></InventoryCell>
+            <InventoryCell label="Utilidad bruta" numeric><RecipeRange group={group} field="gross_profit" /></InventoryCell>
+            <InventoryCell label="Margen bruto" numeric><RecipeRange group={group} field="estimated_margin" /></InventoryCell>
             <InventoryCell label="Acciones"><button className={tableButton} onClick={() => onConfigure(product.source_key)}>Configurar</button></InventoryCell>
           </tr>
-          {expanded && <tr id={detailId} className={tableRow}><td colSpan={columns.length} className="col-span-2 lg:p-3">
-            <ul className="grid gap-2 lg:grid-cols-2">
-              {group.map((row) => <li key={recipeSelectionKey(row.selections)} className="rounded-xl border border-white/10 p-3">
-                <h3 className="text-sm font-semibold text-ivory">{formatRecipeSelections(row.selections) || 'Sin opciones seleccionadas'}</h3>
-                <RecipeProfitability row={row} />
-              </li>)}
-            </ul>
-          </td></tr>}
+          {expanded && group.map((row) => <RecipeCombination key={recipeSelectionKey(row.selections)} row={row} />)}
         </Fragment>;
       })}
     </InventoryTable> : <StateCard title="Sin resultados">No hay productos con estos filtros.</StateCard>}
   </section>;
 }
 
-function RecipeProfitability({ row }: { row: InventoryMenuRecipeRow }) {
-  return <>
-    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-mist">
-      <InventoryRecipeStatusBadge status={row.status} />
-      <span>{inventoryRecipeIngredients(row.components)}</span>
-    </div>
-    <dl className="mt-2 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
-      <div><dt className="text-mist">Costo vigente</dt><dd><RecipeRange group={[row]} field="calculated_cost" /></dd></div>
-      <div><dt className="text-mist">Precio de venta</dt><dd><RecipeRange group={[row]} field="price" /></dd></div>
-      <div><dt className="text-mist">Utilidad bruta</dt><dd><RecipeRange group={[row]} field="gross_profit" /></dd></div>
-      <div><dt className="text-mist">Margen bruto</dt><dd><RecipeRange group={[row]} field="estimated_margin" /></dd></div>
-    </dl>
-  </>;
+function RecipeCombination({ row }: { row: InventoryMenuRecipeRow }) {
+  const selection = formatRecipeSelections(row.selections) || 'Sin opciones seleccionadas';
+  return <tr className="ml-3 grid grid-cols-2 gap-2 rounded-[1.1rem] border border-cyanGlow/20 bg-cyanGlow/[0.035] p-3 lg:table-row lg:rounded-none lg:border-x-0 lg:border-b-0 lg:border-t-white/[0.07] lg:p-0">
+    <th scope="row" className="col-span-2 block min-w-0 text-left align-top font-normal lg:table-cell lg:border-l-2 lg:border-l-cyanGlow/30 lg:py-2 lg:pl-4 lg:pr-2.5">
+      <div className="flex items-start gap-2">
+        <CornerDownRight aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyanGlow/70" />
+        <div className="min-w-0">
+          <span className="font-semibold text-ivory">{selection}</span>
+          <span className="block text-xs text-mist">{inventoryRecipeIngredients(row.components)}</span>
+        </div>
+      </div>
+    </th>
+    <td colSpan={2} className="hidden lg:table-cell" />
+    <InventoryCell label="Estado de receta"><InventoryRecipeStatusBadge status={row.status} /></InventoryCell>
+    <InventoryCell label="Costo vigente" numeric><RecipeRange group={[row]} field="calculated_cost" /></InventoryCell>
+    <InventoryCell label="Precio de venta" numeric><RecipeRange group={[row]} field="price" /></InventoryCell>
+    <InventoryCell label="Utilidad bruta" numeric><RecipeRange group={[row]} field="gross_profit" /></InventoryCell>
+    <InventoryCell label="Margen bruto" numeric><RecipeRange group={[row]} field="estimated_margin" /></InventoryCell>
+    <td className="hidden lg:table-cell" />
+  </tr>;
 }
 
 function InventoryRecipeStatusBadge({ status }: { status: InventoryMenuRecipeStatus }) {
-  const styles = { missing: 'border-white/12 bg-white/[0.05] text-mist', configured: 'border-emerald-300/25 bg-emerald-300/10 text-emerald-100', partial: 'border-amberGlow/25 bg-amberGlow/10 text-amber-100' };
-  return <span className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-semibold ${styles[status]}`}>{inventoryMenuRecipeStatusLabels[status]}</span>;
+  const tones = { missing: 'neutral', configured: 'success', partial: 'warning' } as const;
+  return <InventoryTag tone={tones[status]}>{inventoryMenuRecipeStatusLabels[status]}</InventoryTag>;
 }
 
 function inventoryRecipeIngredients(components: InventoryMenuRecipeRow['components']) {
@@ -867,7 +971,19 @@ function inventoryRecipeIngredients(components: InventoryMenuRecipeRow['componen
   return `${visible.join(', ')}${components.length > 4 ? ` +${components.length - 4}` : ''}`;
 }
 
-const configurationDefaults = { search: '', area: 'all', usageType: 'all', active: 'all', noCost: false, noPresentation: false };
+type ConfigurationSortField = 'name' | 'area' | 'minimum_quantity' | 'target_quantity' | 'last_unit_cost' | 'presentations';
+const configurationSortFields: InventorySortField<ConfigurationSortField>[] = [
+  { field: 'name', label: 'Artículo' },
+  { field: 'area', label: 'Área' },
+  { field: 'minimum_quantity', label: 'Mínimo', numeric: true },
+  { field: 'target_quantity', label: 'Objetivo', numeric: true },
+  { field: 'last_unit_cost', label: 'Último costo unitario', numeric: true },
+  { field: 'presentations', label: 'Presentaciones' },
+];
+const configurationDefaults = {
+  search: '', area: 'all', usageType: 'all', active: 'all', noCost: false, noPresentation: false,
+  order: 'name:asc' as InventoryOrder<ConfigurationSortField>,
+};
 
 function ConfigurationTab({ data, onAction, onEditItem, onEditPresentation, onEditArea }: {
   data: InventoryData;
@@ -878,7 +994,7 @@ function ConfigurationTab({ data, onAction, onEditItem, onEditPresentation, onEd
 }) {
   const [filters, setFilters] = useState(configurationDefaults);
   const update = (patch: Partial<typeof filters>) => setFilters((current) => ({ ...current, ...patch }));
-  const { search, area, usageType, active, noCost, noPresentation } = filters;
+  const { search, area, usageType, active, noCost, noPresentation, order } = filters;
   const byItem = useMemo(() => {
     const map = new Map<string, InventoryData['presentations']>();
     for (const presentation of data.presentations) {
@@ -889,6 +1005,9 @@ function ConfigurationTab({ data, onAction, onEditItem, onEditPresentation, onEd
     return map;
   }, [data.presentations]);
   const needle = searchText(search);
+  const areaLabel = (item: InventoryItem) => item.areas.map((code) => inventoryAreaName(data.areas, code)).join(' · ') || 'Sin área';
+  const [field, direction] = order.split(':') as [ConfigurationSortField, 'asc' | 'desc'];
+  const descending = direction === 'desc';
   const filteredItems = data.items.filter((item) => (
     (inventoryItemMatchesSearch(item, search) || byItem.get(item.id)?.some((entry) => searchText(entry.name).includes(needle)))
     && (area === 'all' || item.areas.includes(area))
@@ -896,23 +1015,40 @@ function ConfigurationTab({ data, onAction, onEditItem, onEditPresentation, onEd
     && (active === 'all' || item.active === (active === 'active'))
     && (!noCost || item.last_unit_cost == null)
     && (!noPresentation || !byItem.has(item.id))
-  ));
-  const columns = ['Artículo', 'Área', 'Mínimo', 'Objetivo', 'Último costo unitario', 'Presentaciones', 'Acciones'];
+  )).sort((a, b) => {
+    const byName = compareInventoryText(a.name, b.name);
+    switch (field) {
+      case 'name':
+        return descending ? -byName : byName;
+      case 'area':
+        return compareInventoryText(areaLabel(a), areaLabel(b), descending) || byName;
+      case 'minimum_quantity':
+      case 'target_quantity':
+        return compareInventoryQuantities(a[field], b[field], a.base_unit, b.base_unit, descending) || byName;
+      case 'last_unit_cost':
+        return compareInventoryNumbers(a.last_unit_cost, b.last_unit_cost, descending) || byName;
+      case 'presentations':
+        return compareInventoryNumbers(byItem.get(a.id)?.length ?? 0, byItem.get(b.id)?.length ?? 0, descending) || byName;
+    }
+  });
+  const sortBy = (next: InventoryOrder<ConfigurationSortField>) => update({ order: next });
+  const columns = [...configurationSortFields.map(({ field, label, numeric }) =>
+    sortableColumn(label, order, `${field}:asc`, `${field}:desc`, sortBy, numeric)), 'Acciones'];
   return <section className="mt-4">
     <div className={sectionHeading}>
       <h2 className={sectionTitle}>Configuración administrativa</h2>
       <div className="flex flex-wrap gap-2">
-        <button className={tableButton} onClick={() => XLSX.writeFile(createInventoryTemplateWorkbook(), 'plantilla-inventario-zafiro.xlsx')}>Descargar plantilla</button>
-        <button className={tableButton} onClick={() => onAction('export')}>Exportar inventario actual</button>
-        <button className={tableButton} onClick={() => onAction('import')}>Importar inventario</button>
+        <button className={ghostButton} onClick={() => XLSX.writeFile(createInventoryTemplateWorkbook(), 'plantilla-inventario-zafiro.xlsx')}>Descargar plantilla</button>
+        <button className={ghostButton} onClick={() => onAction('export')}>Exportar inventario actual</button>
+        <button className={primaryButton} onClick={() => onAction('import')}>Importar inventario</button>
       </div>
     </div>
-    <details className="mt-3 rounded-xl border border-white/10 bg-white/[0.025] px-3 py-2">
-      <summary className="cursor-pointer font-semibold text-ivory">Áreas de inventario</summary>
-      <div className="mt-2 space-y-2 border-t border-white/10 pt-2">
+    <details className={`${panelSurface} group mt-3`}>
+      <summary className={`${disclosureSummary} flex items-center justify-between gap-2 px-3 py-2.5 font-semibold text-ivory`}>Áreas de inventario <DisclosureChevron /></summary>
+      <div className="space-y-2 border-t border-white/10 p-3">
         <button className={tableButton} onClick={() => onAction('area')}>Crear área</button>
         <ul className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
-          {data.areas.map((entry) => <li key={entry.code} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-black/15 p-2 text-sm">
+          {data.areas.map((entry) => <li key={entry.code} className={`${insetSurface} flex flex-wrap items-center justify-between gap-2 p-2 text-sm`}>
             <div><strong className="text-ivory">{entry.name}</strong><p className="text-xs text-mist">{entry.code} · {entry.active ? 'Activa' : 'Inactiva'}{entry.system_protected && ' · Área del POS'}</p></div>
             <button className={tableButton} onClick={() => onEditArea(entry)}>Editar</button>
           </li>)}
@@ -928,10 +1064,11 @@ function ConfigurationTab({ data, onAction, onEditItem, onEditPresentation, onEd
       <Field label="Estado"><select aria-label="Filtrar configuración por estado" className={filterInput} value={active} onChange={(event) => update({ active: event.target.value })}>
         <option value="all">Todos</option><option value="active">Activos</option><option value="inactive">Inactivos</option>
       </select></Field>
-      <div className="flex flex-col justify-center gap-1 text-sm">
-        <label><input type="checkbox" checked={noCost} onChange={(event) => update({ noCost: event.target.checked })} /> Sin costo registrado</label>
-        <label><input type="checkbox" checked={noPresentation} onChange={(event) => update({ noPresentation: event.target.checked })} /> Sin presentaciones</label>
+      <div className={checkboxFilters}>
+        <InventoryCheckbox label="Sin costo registrado" checked={noCost} onChange={(checked) => update({ noCost: checked })} />
+        <InventoryCheckbox label="Sin presentaciones" checked={noPresentation} onChange={(checked) => update({ noPresentation: checked })} />
       </div>
+      <MobileInventoryOrder<ConfigurationSortField> label="Ordenar configuración" options={configurationSortFields} value={order} onChange={sortBy} />
       <ResetFilters onClick={() => setFilters(configurationDefaults)} />
     </div>
     <div className={`${sectionHeading} mt-3`}>
@@ -946,14 +1083,14 @@ function ConfigurationTab({ data, onAction, onEditItem, onEditPresentation, onEd
         const presentations = byItem.get(item.id) ?? [];
         return <tr key={item.id} className={tableRow}>
           <InventoryCell label="Artículo" primary><strong className="text-ivory">{item.name}</strong><span className="block text-xs">{inventoryUnitLabels[item.base_unit]}{!item.active && ' · Inactivo'}</span></InventoryCell>
-          <InventoryCell label="Área">{item.areas.map((code) => inventoryAreaName(data.areas, code)).join(' · ') || 'Sin área'}</InventoryCell>
-          <InventoryCell label="Mínimo">{formatConfiguredInventoryQuantity(item.minimum_quantity, item.base_unit, item.precision_scale)}</InventoryCell>
-          <InventoryCell label="Objetivo">{formatConfiguredInventoryQuantity(item.target_quantity, item.base_unit, item.precision_scale)}</InventoryCell>
-          <InventoryCell label="Último costo unitario">{item.last_unit_cost == null ? 'Sin costo registrado' : unitMoney(item.last_unit_cost)}</InventoryCell>
-          <InventoryCell label="Presentaciones">{presentations.length > 0 ? <details>
-            <summary className="cursor-pointer text-cyanGlow">{presentations.length} {presentations.length === 1 ? 'presentación' : 'presentaciones'}</summary>
+          <InventoryCell label="Área">{areaLabel(item)}</InventoryCell>
+          <InventoryCell label="Mínimo" numeric>{formatConfiguredInventoryQuantity(item.minimum_quantity, item.base_unit, item.precision_scale)}</InventoryCell>
+          <InventoryCell label="Objetivo" numeric>{formatConfiguredInventoryQuantity(item.target_quantity, item.base_unit, item.precision_scale)}</InventoryCell>
+          <InventoryCell label="Último costo unitario" numeric>{item.last_unit_cost == null ? 'Sin costo registrado' : unitMoney(item.last_unit_cost)}</InventoryCell>
+          <InventoryCell label="Presentaciones">{presentations.length > 0 ? <details className="group">
+            <summary className={`${disclosureSummary} ${disclosureAction}`}><DisclosureChevron /> {presentations.length} {presentations.length === 1 ? 'presentación' : 'presentaciones'}</summary>
             <ul className="mt-2 space-y-1">
-              {presentations.map((row) => <li key={row.id}><button className={`${tableButton} w-full text-left`} onClick={() => onEditPresentation(row)}>
+              {presentations.map((row) => <li key={row.id}><button className={`${insetSurface} w-full px-2.5 py-1.5 text-left text-sm transition hover:border-cyanGlow/35 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyanGlow`} onClick={() => onEditPresentation(row)}>
                 <span className="block font-semibold">{row.name}{!row.active && ' · Inactiva'}</span>
                 <span className="block text-xs text-mist">{formatInventoryQuantity(row.content_per_package, row.content_unit)} · Costo sugerido: {row.suggested_package_cost == null ? 'Sin registrar' : money(row.suggested_package_cost)}</span>
               </button></li>)}
@@ -1012,11 +1149,11 @@ function InventoryExportDialog({ onClose }: { onClose: () => void }) {
     <form className="space-y-4" onSubmit={(event) => void download(event)} onKeyDown={(event) => { if (event.key === 'Escape' && !exporting) onClose(); }}>
       <fieldset aria-label="Contenido del Excel" className="space-y-2" disabled={exporting}>
         <label className="flex items-center gap-3 rounded-[0.9rem] border border-white/10 px-3 py-3 text-sm text-ivory">
-          <input type="checkbox" autoFocus checked={includeConfiguration} onChange={(event) => setIncludeConfiguration(event.target.checked)} />
+          <input type="checkbox" className={dialogCheckbox} autoFocus checked={includeConfiguration} onChange={(event) => setIncludeConfiguration(event.target.checked)} />
           Configuración del inventario
         </label>
         <label className="flex items-center gap-3 rounded-[0.9rem] border border-white/10 px-3 py-3 text-sm text-ivory">
-          <input type="checkbox" checked={includeProfitability} onChange={(event) => setIncludeProfitability(event.target.checked)} />
+          <input type="checkbox" className={dialogCheckbox} checked={includeProfitability} onChange={(event) => setIncludeProfitability(event.target.checked)} />
           Incluir análisis de costos y rentabilidad del menú
         </label>
       </fieldset>
@@ -1119,9 +1256,9 @@ function SubmissionDialog({ data, area, busy, onClose, onSave }: DialogProps & {
   </Dialog>;
 }
 
-function ItemDialog({ data,initial,busy,onClose,onSave,onDelete }: DialogProps & { data: InventoryData; initial: InventoryItem | null; onDelete:(id:string)=>void }) { const [name,setName]=useState(initial?.name??''); const [usageType,setUsageType]=useState<InventoryUsageType>(initial?.usage_type??'consumable'); const [unit,setUnit]=useState<InventoryUnit>(initial?.base_unit??'unit'); const [minimum,setMinimum]=useState(initial?.minimum_quantity==null?'':String(initial.minimum_quantity)); const [target,setTarget]=useState(initial?.target_quantity==null?'':String(initial.target_quantity)); const defaultArea=data.areas.find((entry)=>entry.active)?.code; const [areas,setAreas]=useState<InventoryArea[]>(initial?.areas??(defaultArea?[defaultArea]:[])); const selectableAreas=data.areas.filter((entry)=>entry.active||initial?.areas.includes(entry.code)); return <Dialog title={initial?'Editar artículo':'Crear artículo'} onClose={onClose}><form className="space-y-4" onSubmit={(e)=>{e.preventDefault();void onSave({action:'save_item',id:initial?.id,name,base_unit:unit,active:initial?.active??true,precision_scale:unit==='unit'?0:3,minimum_quantity:minimum||null,target_quantity:target||null,usage_type:usageType,areas},initial?'Artículo actualizado.':'Artículo creado. Registra su conteo inicial para activar seguimiento.');}}><Field label="Nombre"><input className={inputClass} required value={name} onChange={(e)=>setName(e.target.value)}/></Field><Field label="Unidad base"><select disabled={Boolean(initial)} className={inputClass} value={unit} onChange={(e)=>setUnit(e.target.value as InventoryUnit)}><option value="unit">Unidad</option><option value="gram">Gramo</option><option value="milliliter">Mililitro</option></select></Field><Field label="Tipo de uso"><select className={inputClass} value={usageType} onChange={(event)=>setUsageType(event.target.value as InventoryUsageType)}><option value="consumable">Consumible</option><option value="operational">Operativo</option></select><p className="mt-2 text-xs leading-5 text-mist">{usageType==='consumable'?'Puede participar en recetas y consumos automáticos.':'Se controla por existencias, conteos, daños y reposición, pero no se consume por ventas.'}</p></Field><div className="grid grid-cols-2 gap-3"><Field label="Mínimo"><input className={inputClass} type="number" min="0" step="0.001" value={minimum} onChange={(e)=>setMinimum(e.target.value)}/></Field><Field label="Objetivo"><input className={inputClass} type="number" min="0" step="0.001" value={target} onChange={(e)=>setTarget(e.target.value)}/></Field></div><Field label="Áreas responsables"><div className="grid gap-3 sm:grid-cols-2">{selectableAreas.map((area)=><label key={area.code} className={`flex gap-2 text-sm ${area.active?'text-mist':'text-mist/60'}`}><input type="checkbox" checked={areas.includes(area.code)} disabled={!area.active} onChange={(e)=>setAreas((current)=>e.target.checked?[...new Set([...current,area.code])]:current.filter((value)=>value!==area.code))}/>{area.name}{area.active?'':' (inactiva, se conserva)'}</label>)}</div></Field>{initial?<button type="button" className={dangerButton} disabled={busy} onClick={()=>onDelete(initial.id)}>Eliminar artículo</button>:null}<DialogButtons busy={busy} onClose={onClose} label={initial?'Guardar cambios':'Crear artículo'} disabled={!name.trim()||!areas.length}/></form></Dialog>; }
+function ItemDialog({ data,initial,busy,onClose,onSave,onDelete }: DialogProps & { data: InventoryData; initial: InventoryItem | null; onDelete:(id:string)=>void }) { const [name,setName]=useState(initial?.name??''); const [usageType,setUsageType]=useState<InventoryUsageType>(initial?.usage_type??'consumable'); const [unit,setUnit]=useState<InventoryUnit>(initial?.base_unit??'unit'); const [minimum,setMinimum]=useState(initial?.minimum_quantity==null?'':String(initial.minimum_quantity)); const [target,setTarget]=useState(initial?.target_quantity==null?'':String(initial.target_quantity)); const defaultArea=data.areas.find((entry)=>entry.active)?.code; const [areas,setAreas]=useState<InventoryArea[]>(initial?.areas??(defaultArea?[defaultArea]:[])); const selectableAreas=data.areas.filter((entry)=>entry.active||initial?.areas.includes(entry.code)); return <Dialog title={initial?'Editar artículo':'Crear artículo'} onClose={onClose}><form className="space-y-4" onSubmit={(e)=>{e.preventDefault();void onSave({action:'save_item',id:initial?.id,name,base_unit:unit,active:initial?.active??true,precision_scale:unit==='unit'?0:3,minimum_quantity:minimum||null,target_quantity:target||null,usage_type:usageType,areas},initial?'Artículo actualizado.':'Artículo creado. Registra su conteo inicial para activar seguimiento.');}}><Field label="Nombre"><input className={inputClass} required value={name} onChange={(e)=>setName(e.target.value)}/></Field><Field label="Unidad base"><select disabled={Boolean(initial)} className={inputClass} value={unit} onChange={(e)=>setUnit(e.target.value as InventoryUnit)}><option value="unit">Unidad</option><option value="gram">Gramo</option><option value="milliliter">Mililitro</option></select></Field><Field label="Tipo de uso"><select className={inputClass} value={usageType} onChange={(event)=>setUsageType(event.target.value as InventoryUsageType)}><option value="consumable">Consumible</option><option value="operational">Operativo</option></select><p className="mt-2 text-xs leading-5 text-mist">{usageType==='consumable'?'Puede participar en recetas y consumos automáticos.':'Se controla por existencias, conteos, daños y reposición, pero no se consume por ventas.'}</p></Field><div className="grid grid-cols-2 gap-3"><Field label="Mínimo"><input className={inputClass} type="number" min="0" step="0.001" value={minimum} onChange={(e)=>setMinimum(e.target.value)}/></Field><Field label="Objetivo"><input className={inputClass} type="number" min="0" step="0.001" value={target} onChange={(e)=>setTarget(e.target.value)}/></Field></div><Field label="Áreas responsables"><div className="grid gap-3 sm:grid-cols-2">{selectableAreas.map((area)=><label key={area.code} className={`flex gap-2 text-sm ${area.active?'text-mist':'text-mist/60'}`}><input type="checkbox" className={dialogCheckbox} checked={areas.includes(area.code)} disabled={!area.active} onChange={(e)=>setAreas((current)=>e.target.checked?[...new Set([...current,area.code])]:current.filter((value)=>value!==area.code))}/>{area.name}{area.active?'':' (inactiva, se conserva)'}</label>)}</div></Field>{initial?<button type="button" className={dangerButton} disabled={busy} onClick={()=>onDelete(initial.id)}>Eliminar artículo</button>:null}<DialogButtons busy={busy} onClose={onClose} label={initial?'Guardar cambios':'Crear artículo'} disabled={!name.trim()||!areas.length}/></form></Dialog>; }
 
-function AreaDialog({ initial,busy,onClose,onSave,onDelete }: DialogProps & { initial: InventoryAreaDefinition | null; onDelete:(code:string)=>void }) { const [name,setName]=useState(initial?.name??''); const [code,setCode]=useState(initial?.code??''); const [active,setActive]=useState(initial?.active??true); const normalizeCode=(value:string)=>value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,''); return <Dialog title={initial?'Editar área':'Crear área de inventario'} onClose={onClose}><form className="space-y-4" onSubmit={(event)=>{event.preventDefault();void onSave({action:'save_area',id:initial?.id,code:initial?.code??normalizeCode(code||name),name,active},initial?'Área actualizada.':'Área creada.');}}><Field label="Nombre"><input className={inputClass} required value={name} onChange={(event)=>{setName(event.target.value);if(!initial&&!code)setCode(normalizeCode(event.target.value));}} /></Field><Field label="Código estable"><input className={inputClass} required disabled={Boolean(initial)} value={code} onChange={(event)=>setCode(normalizeCode(event.target.value))} placeholder="ej. bodega" /></Field>{initial?<label className="flex items-center gap-3 text-sm text-mist"><input type="checkbox" checked={active} disabled={initial.system_protected} onChange={(event)=>setActive(event.target.checked)}/> Área activa{initial.system_protected?' (protegida por el POS)':''}</label>:null}<p className="text-sm text-mist">El código no podrá cambiarse después. El área organiza inventario; no crea roles ni pantallas del POS.</p>{initial&&!initial.system_protected?<button type="button" className={dangerButton} disabled={busy} onClick={()=>onDelete(initial.code)}>Eliminar área</button>:null}<DialogButtons busy={busy} onClose={onClose} label={initial?'Guardar cambios':'Crear área'} disabled={!name.trim()||!normalizeCode(code||name)}/></form></Dialog>; }
+function AreaDialog({ initial,busy,onClose,onSave,onDelete }: DialogProps & { initial: InventoryAreaDefinition | null; onDelete:(code:string)=>void }) { const [name,setName]=useState(initial?.name??''); const [code,setCode]=useState(initial?.code??''); const [active,setActive]=useState(initial?.active??true); const normalizeCode=(value:string)=>value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,''); return <Dialog title={initial?'Editar área':'Crear área de inventario'} onClose={onClose}><form className="space-y-4" onSubmit={(event)=>{event.preventDefault();void onSave({action:'save_area',id:initial?.id,code:initial?.code??normalizeCode(code||name),name,active},initial?'Área actualizada.':'Área creada.');}}><Field label="Nombre"><input className={inputClass} required value={name} onChange={(event)=>{setName(event.target.value);if(!initial&&!code)setCode(normalizeCode(event.target.value));}} /></Field><Field label="Código estable"><input className={inputClass} required disabled={Boolean(initial)} value={code} onChange={(event)=>setCode(normalizeCode(event.target.value))} placeholder="ej. bodega" /></Field>{initial?<label className="flex items-center gap-3 text-sm text-mist"><input type="checkbox" className={dialogCheckbox} checked={active} disabled={initial.system_protected} onChange={(event)=>setActive(event.target.checked)}/> Área activa{initial.system_protected?' (protegida por el POS)':''}</label>:null}<p className="text-sm text-mist">El código no podrá cambiarse después. El área organiza inventario; no crea roles ni pantallas del POS.</p>{initial&&!initial.system_protected?<button type="button" className={dangerButton} disabled={busy} onClick={()=>onDelete(initial.code)}>Eliminar área</button>:null}<DialogButtons busy={busy} onClose={onClose} label={initial?'Guardar cambios':'Crear área'} disabled={!name.trim()||!normalizeCode(code||name)}/></form></Dialog>; }
 
 function PresentationDialog({ data,initial,destinationId,busy,onClose,onSave,onDelete }: DialogProps & {data:InventoryData;destinationId?:string;initial:InventoryData['presentations'][number]|null;onDelete:(id:string)=>void}) {
   const [itemId,setItemId]=useState(initial?.item_id??destinationId??data.items[0]?.id??'');
@@ -1387,7 +1524,7 @@ function RecipeOptionsEditor({ menuKey, saved, fixed, items, busy, onClose, onSa
         <Field label="Orden del grupo"><input className={inputClass} type="number" min="0" step="1" required value={group.sort_order} onChange={(event) => updateGroup(group.code, { sort_order: Number(event.target.value) })} /></Field>
         <Field label="Mínimo de selecciones"><input className={inputClass} type="number" min="0" step="1" required value={group.min_selections} onChange={(event) => updateGroup(group.code, { min_selections: Number(event.target.value) })} /></Field>
         <Field label="Máximo de selecciones"><input className={inputClass} type="number" min="1" step="1" required value={group.max_selections} onChange={(event) => updateGroup(group.code, { max_selections: Number(event.target.value) })} /></Field>
-        <label className="flex items-center gap-2 text-sm text-ivory"><input type="checkbox" checked={group.active} onChange={(event) => updateGroup(group.code, { active: event.target.checked })} /> Grupo activo</label>
+        <label className="flex items-center gap-2 text-sm text-ivory"><input type="checkbox" className={dialogCheckbox} checked={group.active} onChange={(event) => updateGroup(group.code, { active: event.target.checked })} /> Grupo activo</label>
       </div>
       {group.active && group.options.filter((option) => option.active).length < group.min_selections
         ? <p className="mt-2 text-xs text-amber-100">Agrega o activa suficientes opciones para cubrir el mínimo.</p> : null}
@@ -1398,7 +1535,7 @@ function RecipeOptionsEditor({ menuKey, saved, fixed, items, busy, onClose, onSa
             <Field label="Nombre de la opción"><input className={inputClass} required value={option.name} onChange={(event) => updateOption(group, option.code, { name: event.target.value })} /></Field>
             <Field label="Precio adicional (COP)"><input className={inputClass} type="number" min="0" step="1" required value={option.additional_price} onChange={(event) => updateOption(group, option.code, { additional_price: Number(event.target.value) })} /></Field>
             <Field label="Orden de la opción"><input className={inputClass} type="number" min="0" step="1" required value={option.sort_order} onChange={(event) => updateOption(group, option.code, { sort_order: Number(event.target.value) })} /></Field>
-            <label className="flex items-center gap-2 text-sm text-ivory"><input type="checkbox" checked={option.active} onChange={(event) => updateOption(group, option.code, { active: event.target.checked })} /> Opción activa</label>
+            <label className="flex items-center gap-2 text-sm text-ivory"><input type="checkbox" className={dialogCheckbox} checked={option.active} onChange={(event) => updateOption(group, option.code, { active: event.target.checked })} /> Opción activa</label>
           </div>
           {option.components.map((component, index) => <div key={index} className="mt-3 space-y-2 rounded-lg border border-white/10 p-3">
             <Field label="Artículo"><SearchableInventoryItemSelect items={availableItems} value={component.item_id} ariaLabel={'Buscar artículo de ' + (option.name || 'la opción')}
@@ -1409,7 +1546,7 @@ function RecipeOptionsEditor({ menuKey, saved, fixed, items, busy, onClose, onSa
             </Field>
             <RecipeComponentCost item={itemById.get(component.item_id)} quantity={component.quantity_base} />
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex items-center gap-2 text-sm text-ivory"><input type="checkbox" checked={component.controls_inventory}
+              <label className="flex items-center gap-2 text-sm text-ivory"><input type="checkbox" className={dialogCheckbox} checked={component.controls_inventory}
                 onChange={(event) => updateComponent(group, option, index, { controls_inventory: event.target.checked })} /> Descontar del inventario</label>
               <button type="button" className={dangerButton} onClick={() => updateOption(group, option.code, { components: option.components.filter((_, i) => i !== index) })}>Quitar componente</button>
             </div>
@@ -1539,15 +1676,15 @@ function DialogButtons({busy,onClose,label,disabled}:{busy:boolean;onClose:()=>v
 function Field({label,children}:{label:string;children:ReactNode}) { return <label className="block"><span className="mb-2 block text-xs font-semibold uppercase tracking-[0.16em] text-mist">{label}</span>{children}</label>; }
 function SearchableInventoryItemSelect({items,value,onChange,ariaLabel}:{items:InventoryItem[];value:string;onChange:(itemId:string)=>void;ariaLabel:string}) { const [search,setSearch]=useState(''); const selection=getInventoryItemSearchSelection(items,value,search); const changeSearch=(nextSearch:string)=>{const next=getInventoryItemSearchSelection(items,value,nextSearch);setSearch(nextSearch);onChange(next.selectedItemId);}; return <div className="space-y-2"><input aria-label={ariaLabel} className={inputClass} value={search} onChange={(event)=>changeSearch(event.target.value)} placeholder="Buscar por nombre o código"/><select aria-label={`${ariaLabel}: resultado`} className={inputClass} value={value} disabled={!selection.options.length} onChange={(event)=>onChange(event.target.value)}>{selection.options.length?selection.options.map((item)=><option key={item.id} value={item.id}>{item.name} ({inventoryUnitLabels[item.base_unit]})</option>):<option value="">Sin artículos coincidentes</option>}</select></div>; }
 
-function PageNavigation({page,hasMore,loading,onPrevious,onNext}:{page:number;hasMore:boolean;loading:boolean;onPrevious:()=>void;onNext:()=>void}) { return <nav className="mt-5 flex items-center justify-between gap-3" aria-label="Navegación de resultados"><button type="button" className={ghostButton} disabled={loading||page===0} onClick={onPrevious}>Anterior</button><span className="text-center text-xs text-mist">Página {page+1}{!loading&&!hasMore?' · Última página':''}</span><button type="button" className={ghostButton} disabled={loading||!hasMore} onClick={onNext}>Siguiente</button></nav>; }
-function PageError({message}:{message:string}) { return <div role="alert" className="mt-5 rounded-[0.9rem] border border-rose-300/30 bg-rose-300/10 p-3 text-sm text-rose-100">{message}</div>; }
+function PageNavigation({page,hasMore,loading,onPrevious,onNext}:{page:number;hasMore:boolean;loading:boolean;onPrevious:()=>void;onNext:()=>void}) { return <nav className="mt-3 flex items-center justify-between gap-3" aria-label="Navegación de resultados"><button type="button" className={tableButton} disabled={loading||page===0} onClick={onPrevious}>Anterior</button><span className="text-center text-xs text-mist">Página {page+1}{!loading&&!hasMore?' · Última página':''}</span><button type="button" className={tableButton} disabled={loading||!hasMore} onClick={onNext}>Siguiente</button></nav>; }
+function PageError({message}:{message:string}) { return <div role="alert" className="mt-3 rounded-[0.9rem] border border-rose-300/30 bg-rose-300/10 p-3 text-sm text-rose-100">{message}</div>; }
 function Metric({ label, value, tone, onClick, pressed }: { label: string; value: string; tone?: 'warn'; onClick?: () => void; pressed?: boolean }) {
-  const style = `rounded-xl border px-3 py-2 text-left ${tone === 'warn' ? 'border-amberGlow/25 bg-amberGlow/[0.06]' : 'border-white/10 bg-white/[0.035]'}`;
+  const style = `rounded-[1.1rem] border px-3 py-2.5 text-left ${tone === 'warn' ? 'border-amberGlow/25 bg-amberGlow/[0.06]' : 'border-white/10 bg-white/[0.035]'}`;
   const content = <>
-    <span className="block text-xs text-mist">{label}</span>
-    <strong className="font-display text-2xl text-ivory">{value}</strong>
+    <span className="block text-[0.65rem] font-semibold uppercase tracking-[0.13em] text-mist">{label}</span>
+    <strong className="mt-0.5 block font-display text-2xl leading-tight text-ivory">{value}</strong>
   </>;
-  return onClick ? <button type="button" onClick={onClick} aria-pressed={pressed} className={`${style} transition hover:border-cyanGlow/50 aria-pressed:border-cyanGlow/55`}>{content}</button>
+  return onClick ? <button type="button" onClick={onClick} aria-pressed={pressed} className={`${style} transition hover:border-cyanGlow/45 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyanGlow/70 aria-pressed:border-cyanGlow/45 aria-pressed:bg-cyanGlow/[0.08]`}>{content}</button>
     : <article className={style}>{content}</article>;
 }
 
@@ -1572,55 +1709,144 @@ function FilterItem({ data, value, onChange }: { data: InventoryData; value: str
   </select></Field>;
 }
 
-function PageResults({ pages, empty, loadingLabel, children }: {
+function PageResults({ pages, empty, loadingLabel, children, keepChildren = false }: {
   pages: { rows: unknown[]; page: number; loading: boolean; hasMore: boolean; error?: string; previous: () => void; next: () => void };
   empty: string;
   loadingLabel: string;
   children: ReactNode;
+  keepChildren?: boolean;
 }) {
   return <>
     {pages.error && <PageError message={pages.error} />}
     {pages.loading && <p role="status" className="mt-3 text-sm text-cyanGlow">{loadingLabel}</p>}
-    {pages.rows.length > 0 && children}
+    {(keepChildren || pages.rows.length > 0) && children}
     {!pages.loading && !pages.error && !pages.rows.length && <StateCard title="Sin resultados">{empty}</StateCard>}
     {(pages.rows.length > 0 || pages.page > 0) && <PageNavigation page={pages.page} hasMore={pages.hasMore} loading={pages.loading} onPrevious={pages.previous} onNext={pages.next} />}
   </>;
 }
 
 function ResetFilters({ onClick }: { onClick: () => void }) {
-  return <button type="button" className={`${tableButton} self-end justify-self-start`} onClick={onClick}>Restablecer filtros</button>;
+  return <button type="button" className={`${tableButton} min-h-9 justify-self-start`} onClick={onClick}>Restablecer filtros</button>;
 }
 
-function InventoryTable({ label, columns, children }: { label: string; columns: string[]; children: ReactNode }) {
-  return <div className="mt-3 lg:overflow-x-auto lg:rounded-xl lg:border lg:border-white/10">
+function InventoryCheckbox({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
+  return <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-full border border-white/10 bg-white/[0.025] px-2.5 text-sm text-mist transition hover:border-cyanGlow/35 has-[:checked]:border-cyanGlow/35 has-[:checked]:text-ivory">
+    <span className="relative flex shrink-0">
+      <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)}
+        className="peer h-4 w-4 cursor-pointer appearance-none rounded border border-white/25 bg-obsidian/60 transition checked:border-cyanGlow/70 checked:bg-cyanGlow/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyanGlow" />
+      <Check aria-hidden="true" className="pointer-events-none absolute inset-0.5 h-3 w-3 text-cyanGlow opacity-0 transition-opacity peer-checked:opacity-100" />
+    </span>
+    {label}
+  </label>;
+}
+
+function DisclosureChevron() {
+  return <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-cyanGlow transition-transform group-open:rotate-180" />;
+}
+
+const inventoryTagTones = {
+  neutral: 'border-white/12 bg-white/[0.05] text-mist',
+  success: 'border-emerald-300/25 bg-emerald-300/10 text-emerald-100',
+  warning: 'border-amberGlow/25 bg-amberGlow/10 text-amber-100',
+  danger: 'border-rose-300/30 bg-rose-300/10 text-rose-100',
+  orange: 'border-orange-300/30 bg-orange-300/10 text-orange-100',
+};
+
+function InventoryTag({ tone, children }: { tone: keyof typeof inventoryTagTones; children: ReactNode }) {
+  return <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[0.68rem] font-semibold leading-tight ${inventoryTagTones[tone]}`}>
+    <span aria-hidden="true" className="h-1 w-1 shrink-0 rounded-full bg-current" />
+    {children}
+  </span>;
+}
+
+type InventoryColumn = string | {
+  label: string;
+  numeric?: boolean;
+  sort?: { direction?: 'ascending' | 'descending'; onToggle: () => void };
+};
+
+type InventoryOrder<Field extends string> = `${Field}:${'asc' | 'desc'}`;
+type InventorySortField<Field extends string> = { field: Field; label: string; numeric?: boolean };
+const inventoryCollator = new Intl.Collator('es-CO', { sensitivity: 'base' });
+
+function compareInventoryText(a: string, b: string, descending = false) {
+  return descending ? inventoryCollator.compare(b, a) : inventoryCollator.compare(a, b);
+}
+
+function compareInventoryQuantities(a: number | null, b: number | null, unitA: InventoryUnit, unitB: InventoryUnit, descending: boolean) {
+  if (a == null || b == null) return compareInventoryNumbers(a, b);
+  return unitA.localeCompare(unitB) || compareInventoryNumbers(a, b, descending);
+}
+
+function MobileInventoryOrder<Field extends string>({ label, options, value, onChange }: {
+  label: string;
+  options: InventorySortField<Field>[];
+  value: InventoryOrder<Field>;
+  onChange: (order: InventoryOrder<Field>) => void;
+}) {
+  return <div className="lg:hidden">
+    <Field label="Orden"><select aria-label={label} className={filterInput} value={value} onChange={(event) => onChange(event.target.value as InventoryOrder<Field>)}>
+      {options.flatMap(({ field, label }) => [
+        <option key={`${field}:asc`} value={`${field}:asc`}>{label} · ascendente</option>,
+        <option key={`${field}:desc`} value={`${field}:desc`}>{label} · descendente</option>,
+      ])}
+    </select></Field>
+  </div>;
+}
+
+function sortableColumn<Order extends string>(label: string, current: Order, ascending: Order, descending: Order, onChange: (order: Order) => void, numeric = false): InventoryColumn {
+  const direction = current === ascending ? 'ascending' : current === descending ? 'descending' : undefined;
+  return { label, numeric, sort: { direction, onToggle: () => onChange(direction === 'ascending' ? descending : ascending) } };
+}
+
+function InventoryTable({ label, columns, children }: { label: string; columns: InventoryColumn[]; children: ReactNode }) {
+  return <div className="mt-3 lg:overflow-x-auto lg:rounded-[1.1rem] lg:border lg:border-white/10">
     <table aria-label={label} className="block w-full text-left text-sm lg:table">
-      <thead className="hidden bg-white/[0.05] text-xs text-mist lg:table-header-group"><tr>
-        {columns.map((column) => <th key={column} scope="col" className="px-2.5 py-2.5 font-semibold">{column}</th>)}
+      <thead className="hidden bg-white/[0.05] text-[0.65rem] uppercase tracking-[0.12em] text-mist lg:table-header-group"><tr>
+        {columns.map((entry) => {
+          const { label, numeric, sort } = typeof entry === 'string' ? { label: entry, numeric: false, sort: undefined } : entry;
+          const SortIcon = sort?.direction === 'ascending' ? ArrowUp : sort?.direction === 'descending' ? ArrowDown : ArrowUpDown;
+          return <th key={label} scope="col" aria-sort={sort?.direction} className={`px-2.5 py-2 font-semibold ${numeric ? 'text-right' : ''}`}>
+            {sort ? <button type="button" onClick={sort.onToggle}
+              aria-label={`Ordenar por ${label.toLocaleLowerCase('es-CO')} en orden ${sort.direction === 'ascending' ? 'descendente' : 'ascendente'}`}
+              className={`inline-flex items-center gap-1.5 rounded py-1 transition hover:text-cyanGlow focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyanGlow ${numeric ? 'justify-end text-right' : 'text-left'} ${sort.direction ? 'text-cyanGlow' : 'text-mist'}`}>
+              <span>{label}</span><SortIcon aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${sort.direction ? '' : 'opacity-60'}`} />
+            </button> : label}
+          </th>;
+        })}
       </tr></thead>
       <tbody className="grid gap-2 lg:table-row-group">{children}</tbody>
     </table>
   </div>;
 }
 
-function InventoryCell({ label, primary, children }: { label: string; primary?: boolean; children: ReactNode }) {
-  return <td className={`${primary ? 'col-span-2' : ''} block min-w-0 break-words text-mist lg:table-cell lg:px-2.5 lg:py-2 lg:align-top`}>
+function InventoryCell({ label, primary, numeric, children }: { label: string; primary?: boolean; numeric?: boolean; children: ReactNode }) {
+  return <td className={`${primary ? 'col-span-2' : ''} ${numeric ? 'tabular-nums lg:text-right' : ''} block min-w-0 break-words text-mist lg:table-cell lg:px-2.5 lg:py-2 lg:align-top`}>
     {!primary && <span className="mb-0.5 block text-xs text-mist lg:hidden">{label}</span>}
     {children}
   </td>;
 }
 
-function StateCard({title,children}:{title:string;children:ReactNode}) { return <div className="mt-6 rounded-[1.1rem] border border-white/10 bg-white/[0.035] p-6"><h2 className="font-display text-2xl text-ivory">{title}</h2><p className="mt-2 text-sm text-mist">{children}</p></div>; }
+function StateCard({title,children}:{title:string;children:ReactNode}) { return <div className={`${panelSurface} mt-3 p-4`}><h2 className="font-display text-2xl text-ivory">{title}</h2><p className="mt-1 text-sm text-mist">{children}</p></div>; }
 
 const sectionHeading = 'flex flex-wrap items-center justify-between gap-2';
-const filterGrid = 'mt-3 grid gap-2 rounded-xl border border-white/10 bg-white/[0.025] p-3 sm:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-5';
-const filterInput = 'w-full rounded-lg border border-white/10 bg-obsidian px-2.5 py-2 text-base text-ivory outline-none focus:border-cyanGlow/50 sm:text-sm';
-const tableRow = 'grid grid-cols-2 gap-2 rounded-xl border border-white/10 bg-white/[0.025] p-3 lg:table-row lg:rounded-none lg:border-x-0 lg:border-b-0 lg:p-0';
-const tableButton = 'rounded-lg border border-white/12 bg-white/[0.04] px-2.5 py-1.5 text-sm text-ivory hover:border-cyanGlow/40 disabled:cursor-not-allowed disabled:opacity-50';
-const inputClass='w-full rounded-[0.9rem] border border-white/10 bg-obsidian/60 px-4 py-3 text-base text-ivory outline-none transition focus:border-cyanGlow/40';
+const panelSurface = 'rounded-[1.1rem] border border-white/10 bg-white/[0.035]';
+const insetSurface = 'rounded-[0.8rem] border border-white/10 bg-black/15';
+const filterGrid = 'mt-3 grid items-end gap-x-3 gap-y-2 rounded-[1.1rem] border border-white/10 bg-white/[0.025] p-3 sm:grid-cols-2 lg:grid-cols-4';
+const checkboxFilters = 'flex flex-wrap items-center gap-2 sm:col-span-2';
+const controlSurface = 'w-full min-w-0 rounded-[0.9rem] border border-white/10 bg-obsidian/60 text-base text-ivory outline-none transition focus:border-cyanGlow/50 disabled:cursor-not-allowed disabled:opacity-50';
+const filterInput = `${controlSurface} px-3 py-2 sm:text-sm`;
+const tableRow = `${panelSurface} grid grid-cols-2 gap-2 p-3 lg:table-row lg:rounded-none lg:border-x-0 lg:border-b-0 lg:bg-white/[0.025] lg:p-0`;
+const disclosureSummary = 'cursor-pointer list-none rounded-[0.8rem] transition hover:bg-white/[0.04] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-cyanGlow [&::-webkit-details-marker]:hidden';
+const disclosureAction = 'inline-flex cursor-pointer items-center gap-1.5 rounded text-left text-xs font-semibold text-cyanGlow transition hover:text-ivory focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyanGlow';
+const dialogCheckbox = 'h-4 w-4 shrink-0 cursor-pointer accent-cyanGlow disabled:cursor-not-allowed';
+const inputClass = `${controlSurface} px-4 py-3`;
 const lockedValueClass='w-full rounded-[0.9rem] border border-white/10 bg-white/[0.04] px-4 py-3 text-base text-ivory';
 const primaryButton='rounded-full border border-cyanGlow/30 bg-cyanGlow/12 px-4 py-2.5 text-xs font-semibold uppercase tracking-[0.18em] text-cyanGlow transition hover:bg-cyanGlow/18 disabled:cursor-not-allowed disabled:opacity-50';
-const ghostButton='rounded-full border border-white/12 bg-white/[0.05] px-4 py-2.5 text-xs font-semibold uppercase tracking-[0.18em] text-ivory transition hover:border-cyanGlow/25 hover:bg-white/[0.09] disabled:cursor-not-allowed disabled:border-white/5 disabled:bg-white/[0.02] disabled:text-mist/40 disabled:opacity-50';
+const ghostButtonStyle = 'rounded-full border border-white/12 bg-white/[0.05] font-semibold uppercase text-ivory transition hover:border-cyanGlow/25 hover:bg-white/[0.09] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyanGlow disabled:cursor-not-allowed disabled:border-white/5 disabled:bg-white/[0.02] disabled:text-mist/40 disabled:opacity-50';
+const ghostButton = `${ghostButtonStyle} px-4 py-2.5 text-xs tracking-[0.18em]`;
+const tableButton = `${ghostButtonStyle} px-3 py-1.5 text-[0.65rem] tracking-[0.12em]`;
 const dangerButton='rounded-full border border-rose-300/25 bg-rose-300/10 px-4 py-2.5 text-xs font-semibold uppercase tracking-[0.16em] text-rose-100 disabled:opacity-50';
 const tabButton='shrink-0 rounded-full border px-4 py-2.5 text-xs font-semibold uppercase tracking-[0.16em] transition';
-const card='rounded-[1.1rem] border border-white/10 bg-white/[0.035] p-5';
+const card = `${panelSurface} p-5`;
 const sectionTitle='font-display text-3xl text-ivory';
