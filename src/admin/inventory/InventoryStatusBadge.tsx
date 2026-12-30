@@ -46,10 +46,10 @@ export function inventorySubmissionStage(kind: InventorySubmissionKind, status: 
   return inventoryStageStyles.applied;
 }
 
-export function InventorySubmissionStage({ kind, status }: { kind: InventorySubmissionKind; status: InventorySubmissionStatus }) {
+export function InventorySubmissionStage({ kind, status, compact = false }: { kind: InventorySubmissionKind; status: InventorySubmissionStatus; compact?: boolean }) {
   const stage = inventorySubmissionStage(kind, status);
   return (
-    <div className={`-mx-5 -mt-5 mb-4 flex items-center gap-2 border-b px-5 py-2.5 text-[0.68rem] font-bold uppercase tracking-[0.16em] ${stage.className}`}>
+    <div className={`flex items-center gap-2 border-b text-[0.68rem] font-bold uppercase tracking-[0.16em] ${compact ? '-ml-4 -mr-3 -mt-2 mb-2 px-4 py-1.5' : '-mx-5 -mt-5 mb-4 px-5 py-2.5'} ${stage.className}`}>
       <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${stage.rail}`} />
       <span aria-hidden="true" className="h-2 w-2 rounded-full bg-current" />
       {stage.label}

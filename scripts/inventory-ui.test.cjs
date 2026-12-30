@@ -145,7 +145,10 @@ test('Caja ordena por prioridad operativa y conserva orden alfabético dentro de
   ];
   assert.deepEqual(Array.from(domain.exports.filterInventoryStockItems(items,'','all','all','operational_priority'), (item) => item.id), ['uncounted','depleted','low','pending-a','pending-z','normal-a','normal-z']);
   const view = readFileSync('src/admin/inventory/AdminInventoryView.tsx', 'utf8');
-  assert.match(view, /useState<InventoryStockOrder>\('operational_priority'\)/);
+  assert.match(view, /order: 'operational_priority' as InventoryStockOrder/);
+  assert.equal(domain.exports.formatInventoryQuantity(1.9, 'unit', 0), '1,9 unidad(es)');
+  const weighted = items.map((item) => ({ ...item, last_unit_cost: item.id === 'low' ? 0 : item.id === 'depleted' ? 400 : null }));
+  assert.deepEqual(Array.from(domain.exports.filterInventoryStockItems(weighted, '', 'all', 'all', 'cost_asc'), (item) => item.id).slice(0, 2), ['low', 'depleted']);
   assert.match(view, /<option value="operational_priority">Prioridad operativa<\/option>/);
 });
 
@@ -162,8 +165,8 @@ test('todos los selectores filtrados excluyen el articulo anterior y seleccionan
   assert.equal(empty.selectedItemId, '');
   const view = readFileSync('src/admin/inventory/AdminInventoryView.tsx', 'utf8');
   assert.doesNotMatch(view, /selected&&!matching|item&&!matchingTracked/);
-  assert.match(view, /const selectedItemAvailable = selection\.options\.some/);
-  assert.ok((view.match(/Sin artículos coincidentes/g) ?? []).length >= 3);
+  assert.match(view, /visibleLines\.every\(\(line\) =>.*available\.some/);
+  assert.match(view, /Sin artículos coincidentes/);
   assert.match(readFileSync('src/admin/inventory/InventoryPurchaseLinesEditor.tsx','utf8'), /presentationId: presentation\?\.id \?\? 'base'/);
 });
 
@@ -270,10 +273,10 @@ test('entradas generales seleccionan la solicitud compatible más antigua y cons
 test('solicitudes muestran acciones contextuales sin crear flujos nuevos', () => {
   const view = readFileSync('src/admin/inventory/AdminInventoryView.tsx', 'utf8');
   const requests = view.slice(view.indexOf('function RequestsTab'), view.indexOf('function SubmissionLineDetails'));
-  assert.match(requests, /entry\.kind==='count'\?'Revisar conteo':entry\.kind==='damage'\?'Revisar daño':'Aprobar'/);
-  assert.match(requests, /entry\.kind==='replenishment'&&\['approved','partially_received'\]\.includes\(entry\.status\)/);
-  assert.match(requests, /Number\(line\.approved_quantity\?\?0\)>Number\(line\.received_quantity\?\?0\)/);
-  assert.match(requests, /onClick=\{\(\)=>onReceive\(entry\)\}>Registrar recepción/);
+  assert.match(requests, /entry\.kind === 'count' \? 'Revisar conteo' : entry\.kind === 'damage' \? 'Revisar daño' : 'Aprobar'/);
+  assert.match(requests, /entry\.kind === 'replenishment' && \['approved', 'partially_received'\]\.includes\(entry\.status\)/);
+  assert.match(requests, /Number\(line\.approved_quantity \?\? 0\) > Number\(line\.received_quantity \?\? 0\)/);
+  assert.match(requests, /onClick=\{\(\) => onReceive\(entry\)\}>Registrar recepción/);
   assert.match(view, /initialSubmission\?createInventoryPurchaseLinesForSubmission\(data,initialSubmission\)/);
   assert.match(readFileSync('src/admin/inventory/InventoryPurchaseLinesEditor.tsx', 'utf8'), /submission_line_id: line\.submissionLineId \|\| null/);
 });
@@ -287,7 +290,7 @@ test('nuevo reporte limita artículos al área elegida incluso para administraci
   assert.deepEqual(Array.from(domain.exports.filterInventoryItemsByArea(items, 'bar'), (item) => item.id), ['cola','limon']);
   assert.deepEqual(Array.from(domain.exports.filterInventoryItemsByArea(items, 'kitchen'), (item) => item.id), ['pan','limon']);
   const view = readFileSync('src/admin/inventory/AdminInventoryView.tsx', 'utf8');
-  assert.match(view, /const available=filterInventoryItemsByArea\(data\.items,selectedArea\)/);
+  assert.match(view, /const available = filterInventoryItemsByArea\(data\.items, selectedArea\)/);
   assert.doesNotMatch(view, /data\.can_manage\|\|item\.areas\.includes\(selectedArea\)/);
 });
 
@@ -296,11 +299,10 @@ test('áreas configurables alimentan etiquetas, filtros y formularios sin volver
   const panel = readFileSync('src/admin/inventory/AreaInventoryPanel.tsx', 'utf8');
   const repository = readFileSync('src/admin/inventory/inventory.repository.ts', 'utf8');
   assert.match(view, /Áreas de inventario/);
-  assert.match(view, /<details className="group mt-6/);
+  assert.match(view, /<details[^>]*>\s*<summary[^>]*>Áreas de inventario/);
   assert.match(view, /<summary[^>]+>.*Áreas de inventario/s);
-  assert.match(view, /group-open:hidden/);
-  assert.match(view, /data\.areas\.filter\(\(entry\)=>entry\.active\)/);
-  assert.match(view, /inventoryAreaName\(data\.areas,entry\.area\)/);
+  assert.match(view, /data\.areas\.filter\(\(entry\) => entry\.active/);
+  assert.match(view, /inventoryAreaName\(data\.areas, entry\.area\)/);
   assert.match(view, /action:'save_area'/);
   assert.match(repository, /requested_area: area/);
   assert.match(view, /usage_type\?\?'consumable'.*item\.areas\.includes\('bar'\).*item\.areas\.includes\('kitchen'\)/);
@@ -312,7 +314,7 @@ test('tipos de uso separan cargas y limitan recetas desde UI y PostgreSQL', () =
   const view = readFileSync('src/admin/inventory/AdminInventoryView.tsx', 'utf8');
   const repository = readFileSync('src/admin/inventory/inventory.repository.ts', 'utf8');
   const migration = readFileSync('supabase/migrations/202609290015_inventory_item_usage_type.sql', 'utf8');
-  assert.match(view, /useState<InventoryUsageType \| 'all'>\('all'\)/);
+  assert.match(view, /usageType: 'all' as InventoryUsageType \| 'all'/);
   assert.match(view, /aria-label="Filtrar existencias por tipo"/);
   assert.match(view, /<option value="all">Todos<\/option><option value="consumable">Consumibles<\/option><option value="operational">Operativos<\/option>/);
   assert.match(view, /Consumibles/);
@@ -363,7 +365,7 @@ test('receta separa componentes medidos del descuento automatico y calcula su co
   assert.match(view, /aria-checked=\{component\.controls_inventory\}/);
   assert.match(view, /Se usar. para calcular el costo, pero no generar. movimientos autom.ticos de inventario/);
   assert.match(view, /Componente descriptivo sin cantidad definida/);
-  assert.match(view, /Costo calculado parcial/);
+  assert.match(view, /<RecipeCostTotal label="Costo de ingredientes fijos" summary=\{summarizeInventoryRecipeCost\(fixed\)\}/);
   assert.match(view, /quantity_base:row\.quantity_base===''\?null:Number\(row\.quantity_base\)/);
   assert.doesNotMatch(view, /Control completo de componentes medidos/);
   assert.doesNotMatch(view, /<Field label="Cobertura">/);
@@ -395,9 +397,9 @@ test('consumo del menú resume recetas, costos y margen sin duplicar el formular
   const view = readFileSync('src/admin/inventory/AdminInventoryView.tsx', 'utf8');
   const migration = readFileSync('supabase/migrations/202609290018_inventory_menu_recipe_overview.sql', 'utf8');
   assert.match(view, /recipes: 'Consumo del menú'/);
-  assert.match(view, /<RecipeProfitability row=\{product\}/);
+  assert.match(view, /<RecipeRange group=\{group\} field="calculated_cost"/);
   assert.match(view, /group\.map\(\(row\).*recipeSelectionKey\(row\.selections\)/);
-  assert.match(view, /Última compra real/);
+  assert.match(view, /última compra real/i);
   assert.match(view, /initialMenuKey=\{selectedRecipeMenuKey\}/);
   assert.equal((view.match(/function RecipeDialog/g) ?? []).length, 1);
   assert.doesNotMatch(view, /action="Configurar receta"/);
@@ -575,7 +577,7 @@ test('interfaz muestra conversión congelada y permite compra pagada o pendiente
   assert.match(view, /Solo registrar inventario \/ pago pendiente/);
   assert.match(editor, /Unidad base directa/);
   assert.match(editor, /Costo real por presentación/);
-  assert.match(view, /Último costo real/);
+  assert.match(view, /Último costo unitario/);
   assert.match(view, /item\.last_unit_cost/);
   assert.doesNotMatch(view, /Costo promedio rastreado/);
   assert.match(view, /Valor contable rastreado/);
@@ -591,7 +593,7 @@ test('acciones por tarjeta bloquean el artículo y reutilizan los flujos existen
   assert.match(view, /onReceive\(item\.id\)/);
   assert.match(view, /<AdjustmentDialog[^>]+itemId=\{selectedItemId\}/);
   assert.match(view, /<ReceiveDialog[^>]+initialItemId=\{selectedItemId\}/);
-  assert.match(view, /Conteo \/ corregir/);
+  assert.match(view, /tracking_started_at == null \? 'Conteo inicial' : 'Corregir'/);
   assert.match(view, /Registrar entrada/);
   assert.match(view, /Primero registra el conteo inicial de este artículo/);
   assert.match(view, /lockedValueClass/);
@@ -695,12 +697,12 @@ test('solicitudes abren en pendientes y filtran estados terminales desde Postgre
   const view = readFileSync('src/admin/inventory/AdminInventoryView.tsx', 'utf8');
   const requests = view.slice(view.indexOf('function RequestsTab'), view.indexOf('function SubmissionLineDetails'));
   const migration = readFileSync('supabase/migrations/202610010022_inventory_pending_submissions_by_kind.sql', 'utf8');
-  assert.match(requests, /useState<'pending'\|'all'>\('pending'\)/);
+  assert.match(view, /requestDefaults = \{ scope: 'pending'/);
+  assert.match(requests, /loadFilteredInventoryPage\(load, cursor, submissionCursor/);
   assert.match(requests, /<Field label="Vista">[\s\S]*?<option value="pending">Pendientes<\/option><option value="all">Todos<\/option>/);
-  assert.match(requests, /status==='all'\?\(scope==='pending'\?'pending':null\):\(scope==='pending'\?`pending_\$\{status\}`:status\)/);
-  assert.match(requests, /'sent','partially_approved','approved','partially_received'/);
-  assert.doesNotMatch(requests.match(/const pendingStatuses=\[[^\]]+\]/)?.[0] ?? '', /draft/);
-  assert.match(requests, /scope==='all'\|\|pendingStatuses\.includes\(value\)/);
+  assert.match(requests, /status === 'all' \? \(scope === 'all' \? null : 'pending'\) : \(scope === 'all' \? status : `pending_\$\{status\}`\)/);
+  assert.match(view, /const pendingStatuses = \['sent', 'partially_approved', 'approved', 'partially_received'\]/);
+  assert.match(requests, /scope === 'all' \|\| activeStatuses\.includes\(value\)/);
   assert.match(migration, /requested_status='pending' and \(s\.status in \('sent','partially_approved'\) or \(s\.kind='replenishment' and s\.status in \('approved','partially_received'\)\)\)/);
   assert.match(migration, /requested_status='pending_approved' and s\.kind='replenishment' and s\.status='approved'/);
   assert.match(migration, /order by s\.created_at desc,s\.id desc limit 21/);

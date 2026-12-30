@@ -7,7 +7,7 @@ export type InventorySubmissionKind = 'replenishment' | 'count' | 'damage';
 export type InventorySubmissionStatus = 'draft' | 'sent' | 'partially_approved' | 'approved' | 'partially_received' | 'received' | 'rejected';
 export type InventoryStockAreaFilter = 'all' | InventoryArea;
 export type InventoryStockStatusFilter = 'all' | 'uncounted' | 'low' | 'depleted' | 'in_stock';
-export type InventoryStockOrder = 'operational_priority' | 'name_asc' | 'name_desc';
+export type InventoryStockOrder = 'operational_priority' | 'name_asc' | 'name_desc' | 'balance_asc' | 'balance_desc' | 'cost_asc' | 'cost_desc';
 
 export interface InventoryAreaDefinition {
   id: string;
@@ -174,6 +174,8 @@ export interface InventoryMovement {
   sales_session_id: string | null;
   order_id: string | null;
   order_item_id: string | null;
+  receipt_id?: string | null;
+  submission_id?: string | null;
   unit_cost_snapshot: number | null;
   tracked_value_delta: number | null;
   quantity_balance_after: number | null;
@@ -340,6 +342,7 @@ export interface InventoryReceiptLine {
   base_quantity: number;
   submission_line_id: string | null;
   applied_submission_quantity: number | null;
+  submission_allocations?: Array<{ submission_line_id: string; applied_quantity: number }>;
   actual_package_cost: number | null;
   line_total_cost: number | null;
   base_unit_cost: number | null;
@@ -438,7 +441,7 @@ export function parseInventorySubmissionLineNotes(value: string | null | undefin
 
 export function formatInventoryQuantity(value: number | null, unit: InventoryUnit, precision = 3) {
   if (value == null) return 'Sin conteo inicial';
-  return `${new Intl.NumberFormat('es-CO', { maximumFractionDigits: precision }).format(Number(value))} ${inventoryUnitLabels[unit]}`;
+  return `${new Intl.NumberFormat('es-CO', { maximumFractionDigits: Math.max(3, precision) }).format(Number(value))} ${inventoryUnitLabels[unit]}`;
 }
 
 export function formatConfiguredInventoryQuantity(value: number | null, unit: InventoryUnit, precision = 3) {
@@ -484,8 +487,21 @@ export function filterInventoryStockItems(items: InventoryItem[], search: string
     const nameDifference = a.name.localeCompare(b.name, 'es', { sensitivity: 'base' });
     if (order === 'name_desc') return -nameDifference;
     if (order === 'name_asc') return nameDifference;
+    if (order === 'balance_asc' || order === 'balance_desc') {
+      if (a.balance == null || b.balance == null) return compareInventoryNumbers(a.balance, b.balance) || nameDifference;
+      return a.base_unit.localeCompare(b.base_unit) || compareInventoryNumbers(a.balance, b.balance, order === 'balance_desc') || nameDifference;
+    }
+    if (order === 'cost_asc' || order === 'cost_desc') {
+      return compareInventoryNumbers(a.last_unit_cost, b.last_unit_cost, order === 'cost_desc') || nameDifference;
+    }
     return getInventoryOperationalPriority(a) - getInventoryOperationalPriority(b) || nameDifference;
   });
+}
+
+export function compareInventoryNumbers(a: number | null, b: number | null, descending = false) {
+  if (a == null) return b == null ? 0 : 1;
+  if (b == null) return -1;
+  return descending ? b - a : a - b;
 }
 
 export function inventoryMoneyInput(raw: string): { display: string; value: number | null } {
