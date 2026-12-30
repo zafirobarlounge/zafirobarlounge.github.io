@@ -1,5 +1,5 @@
 import { formatRecipeSelections, recipeSelectionKey } from '../../shared/operations/recipeOptions';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronDown, CornerDownRight } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -52,19 +52,18 @@ export function AdminInventoryView() {
   const { hasRole, isCatalogAdmin, staffRoles, user } = useSupabaseAuth();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>('stock');
+  const [selection, setSelection] = useState<{ tab: Tab; scroll: boolean }>({ tab: 'stock', scroll: false });
+  const { tab } = selection;
   const [visitedTabs, setVisitedTabs] = useState<Tab[]>(['stock']);
   const [stockMetric, setStockMetric] = useState<{ status: StockStatus } | null>(null);
   const [reviewMetric, setReviewMetric] = useState<object | null>(null);
   const navRef = useRef<HTMLElement>(null);
+  const tabContentRef = useRef<HTMLDivElement>(null);
   const selectTab = (next: Tab, fromMetric = false) => {
-    setTab(next);
+    setSelection({ tab: next, scroll: true });
     setVisitedTabs((current) => current.includes(next) ? current : [...current, next]);
-    if (fromMetric && navRef.current) {
-      const top = navRef.current.getBoundingClientRect().top + window.scrollY;
-      const stickyTop = Number.parseFloat(getComputedStyle(navRef.current).top) || 0;
-      window.scrollTo({ top: top - stickyTop });
-      navRef.current.querySelector<HTMLButtonElement>(`[data-inventory-tab="${next}"]`)?.focus({ preventScroll: true });
+    if (fromMetric) {
+      navRef.current?.querySelector<HTMLButtonElement>(`[data-inventory-tab="${next}"]`)?.focus({ preventScroll: true });
     }
   };
   const [modal, setModal] = useState<Modal>(null);
@@ -83,6 +82,26 @@ export function AdminInventoryView() {
   const mayOpen = isCatalogAdmin || staffRoles.some((role) => ['superadmin','cashier','bar','kitchen'].includes(role));
   const { data, loading, versions, refresh, trackRequest, recoverRequest } = useAdminInventoryData(mayOpen, setError);
   const refreshAll = () => { setError(null); refresh(); };
+
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    const content = tabContentRef.current;
+    if (!mayOpen || loading || !nav || !content) return;
+    const updateHeight = () => content.style.setProperty('--inventory-nav-height', `${nav.getBoundingClientRect().height}px`);
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(nav, { box: 'border-box' });
+    return () => observer.disconnect();
+  }, [loading, mayOpen]);
+
+  useLayoutEffect(() => {
+    const content = tabContentRef.current;
+    if (!selection.scroll || !content) return;
+    const offset = Number.parseFloat(getComputedStyle(content).scrollMarginTop);
+    // Use a document coordinate because mobile already sets a global scroll-padding-top.
+    window.scrollTo({ top: window.scrollY + content.getBoundingClientRect().top - offset, behavior: 'instant' });
+  }, [selection]);
+
   useEffect(() => {
     if (!notice && !error) return undefined;
     const timer = window.setTimeout(() => {
@@ -191,12 +210,14 @@ export function AdminInventoryView() {
               </button>
             ))}
           </nav>
-          {visitedTabs.includes('stock') && <div hidden={tab !== 'stock'}><StockTab data={data} metric={stockMetric} onReceive={(itemId) => { setSelectedReceiptSubmission(null); setSelectedItemId(itemId); setModal('receive'); }} onAdjust={(itemId) => { setSelectedItemId(itemId); setModal('adjust'); }} /></div>}
-          {visitedTabs.includes('receipts') && <div hidden={tab !== 'receipts'}><ReceiptsTab refreshVersion={versions.receipts} data={data} onReceive={() => { setSelectedReceiptSubmission(null); setSelectedItemId(null); setModal('receive'); }} /></div>}
-          {visitedTabs.includes('requests') && <div hidden={tab !== 'requests'}><RequestsTab refreshVersion={versions.requests} metric={reviewMetric} data={data} area={operationalArea} busy={busy} onCreate={() => setModal('submit')} onRun={run} onReceive={(submission) => { setSelectedItemId(null); setSelectedReceiptSubmission(submission); setModal('receive'); }} /></div>}
-          {visitedTabs.includes('history') && <div hidden={tab !== 'history'}><HistoryTab refreshVersion={versions.history} data={data} /></div>}
-          {visitedTabs.includes('recipes') && data.can_configure && <div hidden={tab !== 'recipes'}><MenuRecipesTab data={data} onConfigure={(menuKey) => { setSelectedRecipeMenuKey(menuKey); setModal('recipe'); }} /></div>}
-          {visitedTabs.includes('configuration') && data.can_configure && <div hidden={tab !== 'configuration'}><ConfigurationTab data={data} onAction={(next, itemId) => { setPresentationItemId(itemId); setEditingItem(null); setEditingPresentation(null); setEditingArea(null); setModal(next); }} onEditItem={(item) => { setEditingItem(item); setModal('item'); }} onEditPresentation={(presentation) => { setPresentationItemId(undefined); setEditingPresentation(presentation); setModal('presentation'); }} onEditArea={(area) => { setEditingArea(area); setModal('area'); }} /></div>}
+          <div ref={tabContentRef} className="flow-root min-h-[calc(100dvh_-_var(--inventory-sticky-offset))] scroll-mt-[var(--inventory-sticky-offset)] [--inventory-sticky-offset:calc(var(--admin-header-height,0px)_+_var(--inventory-nav-height,0px))]">
+            {visitedTabs.includes('stock') && <div hidden={tab !== 'stock'}><StockTab data={data} metric={stockMetric} onReceive={(itemId) => { setSelectedReceiptSubmission(null); setSelectedItemId(itemId); setModal('receive'); }} onAdjust={(itemId) => { setSelectedItemId(itemId); setModal('adjust'); }} /></div>}
+            {visitedTabs.includes('receipts') && <div hidden={tab !== 'receipts'}><ReceiptsTab refreshVersion={versions.receipts} data={data} onReceive={() => { setSelectedReceiptSubmission(null); setSelectedItemId(null); setModal('receive'); }} /></div>}
+            {visitedTabs.includes('requests') && <div hidden={tab !== 'requests'}><RequestsTab refreshVersion={versions.requests} metric={reviewMetric} data={data} area={operationalArea} busy={busy} onCreate={() => setModal('submit')} onRun={run} onReceive={(submission) => { setSelectedItemId(null); setSelectedReceiptSubmission(submission); setModal('receive'); }} /></div>}
+            {visitedTabs.includes('history') && <div hidden={tab !== 'history'}><HistoryTab refreshVersion={versions.history} data={data} /></div>}
+            {visitedTabs.includes('recipes') && data.can_configure && <div hidden={tab !== 'recipes'}><MenuRecipesTab data={data} onConfigure={(menuKey) => { setSelectedRecipeMenuKey(menuKey); setModal('recipe'); }} /></div>}
+            {visitedTabs.includes('configuration') && data.can_configure && <div hidden={tab !== 'configuration'}><ConfigurationTab data={data} onAction={(next, itemId) => { setPresentationItemId(itemId); setEditingItem(null); setEditingPresentation(null); setEditingArea(null); setModal(next); }} onEditItem={(item) => { setEditingItem(item); setModal('item'); }} onEditPresentation={(presentation) => { setPresentationItemId(undefined); setEditingPresentation(presentation); setModal('presentation'); }} onEditArea={(area) => { setEditingArea(area); setModal('area'); }} /></div>}
+          </div>
         </>
       )}
 
@@ -1800,9 +1821,9 @@ function sortableColumn<Order extends string>(label: string, current: Order, asc
 }
 
 function InventoryTable({ label, columns, children }: { label: string; columns: InventoryColumn[]; children: ReactNode }) {
-  return <div className="mt-3 lg:overflow-x-auto lg:rounded-[1.1rem] lg:border lg:border-white/10">
-    <table aria-label={label} className="block w-full text-left text-sm lg:table">
-      <thead className="hidden bg-white/[0.05] text-[0.65rem] uppercase tracking-[0.12em] text-mist lg:table-header-group"><tr>
+  return <div className="mt-3 lg:overflow-clip lg:rounded-[1.1rem] lg:border lg:border-white/10">
+    <table aria-label={label} className="block w-full text-left text-sm lg:table lg:[overflow-wrap:anywhere]">
+      <thead className="hidden bg-obsidian bg-gradient-to-b from-white/[0.05] to-white/[0.05] text-[0.65rem] uppercase tracking-[0.12em] text-mist lg:sticky lg:top-[var(--inventory-sticky-offset)] lg:z-20 lg:table-header-group"><tr>
         {columns.map((entry) => {
           const { label, numeric, sort } = typeof entry === 'string' ? { label: entry, numeric: false, sort: undefined } : entry;
           const SortIcon = sort?.direction === 'ascending' ? ArrowUp : sort?.direction === 'descending' ? ArrowDown : ArrowUpDown;
